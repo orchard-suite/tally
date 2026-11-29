@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.0](https://github.com/orchard-suite/tally/compare/v1.6.0...v1.7.0) (2026-11-29)
+
+### Features
+
+* **tally:** trend how agents were kept busy ([d8561cb](https://github.com/orchard-suite/tally/commit/d8561cba1ce353fbeb286ed475e9f211acb1609d))
+
 ## [1.6.0](https://github.com/orchard-suite/tally/compare/v1.5.0...v1.6.0) (2026-11-28)
 
 ### Features
