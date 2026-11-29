@@ -67,6 +67,10 @@ type Conv struct {
 	Uses map[UseKey]int64
 	// DirtyUses are the uses changed since the last post.
 	DirtyUses map[UseKey]struct{}
+	// Turns are what started its work, by minute.
+	Turns map[int64]Turns
+	// DirtyTurns are the minutes whose turns changed since the last post.
+	DirtyTurns map[int64]struct{}
 	// Model is the model of its newest reply: a command the person typed
 	// is counted under it, since a typed line names no model.
 	Model string
@@ -82,6 +86,12 @@ type UseKey struct {
 	Minute int64
 }
 
+// Turns are one minute's prompts and notices.
+type Turns struct {
+	Prompts int64 `json:"prompts,omitempty"`
+	Notices int64 `json:"notices,omitempty"`
+}
+
 // BucketKey is one model in one minute.
 type BucketKey struct {
 	Model  string
@@ -90,7 +100,8 @@ type BucketKey struct {
 
 // NewConv is an empty conversation.
 func NewConv() *Conv {
-	return &Conv{Seen: map[uint64]struct{}{}, Buckets: map[BucketKey]agents.Tokens{}, Dirty: map[BucketKey]struct{}{}, Uses: map[UseKey]int64{}, DirtyUses: map[UseKey]struct{}{}}
+	return &Conv{Seen: map[uint64]struct{}{}, Buckets: map[BucketKey]agents.Tokens{}, Dirty: map[BucketKey]struct{}{}, Uses: map[UseKey]int64{}, DirtyUses: map[UseKey]struct{}{},
+		Turns: map[int64]Turns{}, DirtyTurns: map[int64]struct{}{}}
 }
 
 // Info is what a transcript says about its conversation beyond its usage.
@@ -105,14 +116,25 @@ type Info struct {
 type Claim func(key uint64) bool
 
 type entry struct {
-	Type        string    `json:"type"`
-	UUID        string    `json:"uuid"`
-	Timestamp   time.Time `json:"timestamp"`
-	RequestID   string    `json:"requestId"`
-	CWD         string    `json:"cwd"`
-	AITitle     string    `json:"aiTitle"`
-	CustomTitle string    `json:"customTitle"`
-	Message     *struct {
+	Type string `json:"type"`
+	// IsMeta marks a line Claude Code wrote into the person's side, such
+	// as a caveat; IsCompactSummary the summary a compaction starts from.
+	// Neither is a turn.
+	IsMeta           bool `json:"isMeta"`
+	IsCompactSummary bool `json:"isCompactSummary"`
+	// PromptSource is system for a line no person or agent wrote: a
+	// background task done, another session's message. Entrypoint is
+	// sdk-cli for a session a program started with claude -p, whose lines
+	// a program wrote.
+	PromptSource string    `json:"promptSource"`
+	Entrypoint   string    `json:"entrypoint"`
+	UUID         string    `json:"uuid"`
+	Timestamp    time.Time `json:"timestamp"`
+	RequestID    string    `json:"requestId"`
+	CWD          string    `json:"cwd"`
+	AITitle      string    `json:"aiTitle"`
+	CustomTitle  string    `json:"customTitle"`
+	Message      *struct {
 		ID    string `json:"id"`
 		Model string `json:"model"`
 		// Content is a reply's blocks, or a person's line as a string. Only
@@ -158,6 +180,8 @@ var (
 	markAITitle   = []byte(`"type":"ai-title"`)
 	markCustom    = []byte(`"type":"custom-title"`)
 	markCWD       = []byte(`"cwd":"`)
+	markUser      = []byte(`"type":"user"`)
+	markResult    = []byte(`"type":"tool_result"`)
 )
 
 func readLine(line []byte, c *Conv, info *Info, claim Claim) {
@@ -165,7 +189,10 @@ func readLine(line []byte, c *Conv, info *Info, claim Claim) {
 	title := bytes.Contains(line, markAITitle) || bytes.Contains(line, markCustom)
 	needCWD := info.CWD == "" && bytes.Contains(line, markCWD)
 	command := !assistant && bytes.Contains(line, markCommand)
-	if !assistant && !title && !needCWD && !command {
+	// A tool's result is a user line too, and most of them; a turn holds
+	// none.
+	turn := !assistant && bytes.Contains(line, markUser) && !bytes.Contains(line, markResult)
+	if !assistant && !title && !needCWD && !command && !turn {
 		return
 	}
 	var e entry
@@ -190,6 +217,52 @@ func readLine(line []byte, c *Conv, info *Info, claim Claim) {
 		count(e, c, claim)
 	case "user":
 		typed(e, c, claim)
+		turned(e, c, claim)
+	}
+}
+
+// turned counts a line that started the conversation's work, once by its
+// line's id: a prompt, from the person or the agent that started this one,
+// or a notice, from a system or a program. It reads only who sent the line and the kinds of
+// its blocks, never its words.
+func turned(e entry, c *Conv, claim Claim) {
+	if e.Message == nil || e.UUID == "" || e.Timestamp.IsZero() || e.IsMeta || e.IsCompactSummary || len(e.Message.Content) == 0 {
+		return
+	}
+	if e.Message.Content[0] == '[' {
+		var blocks []block
+		if json.Unmarshal(e.Message.Content, &blocks) != nil || len(blocks) == 0 {
+			return
+		}
+		for _, b := range blocks {
+			if b.Type == "tool_result" {
+				return
+			}
+		}
+	} else if e.Message.Content[0] != '"' {
+		return
+	}
+	key := useKey("turn:" + e.UUID)
+	if !claim(key) {
+		return
+	}
+	c.Seen[key] = struct{}{}
+	turn(c, e.PromptSource == "system" || e.Entrypoint == "sdk-cli", e.Timestamp)
+}
+
+// turn counts one prompt, or one notice, into its minute.
+func turn(c *Conv, notice bool, at time.Time) {
+	m := at.UTC().Truncate(time.Minute).Unix()
+	t := c.Turns[m]
+	if notice {
+		t.Notices++
+	} else {
+		t.Prompts++
+	}
+	c.Turns[m] = t
+	c.DirtyTurns[m] = struct{}{}
+	if at.After(c.Last) {
+		c.Last = at
 	}
 }
 

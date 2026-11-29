@@ -208,7 +208,7 @@ func (s *Shipper) Round(ctx context.Context) error {
 		batch.Installed = &installed
 		marks[installedMark] = h
 	}
-	n := len(batch.Works) + len(batch.Conversations) + len(batch.Buckets) + len(batch.Uses)
+	n := len(batch.Works) + len(batch.Conversations) + len(batch.Buckets) + len(batch.Uses) + len(batch.Turns)
 	if batch.Installed != nil {
 		n++
 	}
@@ -220,7 +220,7 @@ func (s *Shipper) Round(ctx context.Context) error {
 	for k, v := range marks {
 		s.sent[k] = v
 	}
-	for _, c := range s.convs {
+	for id, c := range s.convs {
 		clear(c.Dirty)
 		for k := range c.DirtyUses {
 			// A typed command waits for the conversation's first reply to
@@ -228,6 +228,10 @@ func (s *Shipper) Round(ctx context.Context) error {
 			if k.Model != "" || c.Model != "" {
 				delete(c.DirtyUses, k)
 			}
+		}
+		// A turn waits for its conversation's first reply on the route.
+		if route.Host == "" || s.known[id].Routed {
+			clear(c.DirtyTurns)
 		}
 	}
 	forgot := s.forget(time.Now())
@@ -237,7 +241,7 @@ func (s *Shipper) Round(ctx context.Context) error {
 	if read == 0 && n == 0 && forgot == 0 {
 		return nil
 	}
-	s.log.Info("ship round done", "files_read", read, "works", len(batch.Works), "conversations", len(batch.Conversations), "buckets", len(batch.Buckets), "uses", len(batch.Uses), "held_off_route", held, "active", len(s.convs), "forgot", forgot, "took_ms", time.Since(started).Milliseconds())
+	s.log.Info("ship round done", "files_read", read, "works", len(batch.Works), "conversations", len(batch.Conversations), "buckets", len(batch.Buckets), "uses", len(batch.Uses), "turns", len(batch.Turns), "held_off_route", held, "active", len(s.convs), "forgot", forgot, "took_ms", time.Since(started).Milliseconds())
 	return nil
 }
 
@@ -554,6 +558,14 @@ func (s *Shipper) changes(works []agents.Work, convs []agents.Conversation, rout
 			}
 			b.Uses = append(b.Uses, u)
 		}
+		// A turn goes where its conversation's replies go, and says only
+		// that work started.
+		if route.Host == "" || s.known[id].Routed {
+			for m := range c.DirtyTurns {
+				t := c.Turns[m]
+				b.Turns = append(b.Turns, agents.Turn{Conversation: id, Minute: time.Unix(m, 0).UTC(), Prompts: t.Prompts, Notices: t.Notices})
+			}
+		}
 	}
 	on := func(id string) bool { return route.Host == "" || s.known[id].Routed }
 	worked := map[string]bool{}
@@ -617,6 +629,12 @@ func (s *Shipper) post(ctx context.Context, b agents.Batch) error {
 	}
 	for _, u := range b.Uses {
 		cur.Uses = append(cur.Uses, u)
+		if size++; size == agents.MaxRecords {
+			flush()
+		}
+	}
+	for _, t := range b.Turns {
+		cur.Turns = append(cur.Turns, t)
 		if size++; size == agents.MaxRecords {
 			flush()
 		}
@@ -720,6 +738,7 @@ type savedConv struct {
 	Seen    []uint64      `json:"seen"`
 	Buckets []savedBucket `json:"buckets"`
 	Uses    []savedUse    `json:"uses,omitempty"`
+	Turns   []savedTurn   `json:"turns,omitempty"`
 	Model   string        `json:"model,omitempty"`
 	Last    time.Time     `json:"last"`
 }
@@ -727,6 +746,12 @@ type savedConv struct {
 type savedUse struct {
 	UseKey
 	Count int64 `json:"count"`
+}
+
+type savedTurn struct {
+	Minute int64 `json:"minute"`
+	Turns
+	Dirty bool `json:"dirty,omitempty"`
 }
 
 type savedBucket struct {
@@ -741,6 +766,10 @@ func (s *Shipper) save() error {
 		sc := savedConv{Last: c.Last, Model: c.Model}
 		for k, n := range c.Uses {
 			sc.Uses = append(sc.Uses, savedUse{UseKey: k, Count: n})
+		}
+		for m, t := range c.Turns {
+			_, dirty := c.DirtyTurns[m]
+			sc.Turns = append(sc.Turns, savedTurn{Minute: m, Turns: t, Dirty: dirty})
 		}
 		for k := range c.Seen {
 			sc.Seen = append(sc.Seen, k)
@@ -791,6 +820,12 @@ func (s *Shipper) load() error {
 		for _, su := range sc.Uses {
 			c.Uses[su.UseKey] = su.Count
 		}
+		for _, st := range sc.Turns {
+			c.Turns[st.Minute] = st.Turns
+			if st.Dirty {
+				c.DirtyTurns[st.Minute] = struct{}{}
+			}
+		}
 		for _, k := range sc.Seen {
 			c.Seen[k] = struct{}{}
 			s.owner[k] = id
@@ -808,25 +843,27 @@ func (s *Shipper) load() error {
 
 // stateVersion counts the rules a shipper posts under. A place kept under
 // earlier rules is read again where the new ones post more.
-const stateVersion = 2
+const stateVersion = 3
 
 // installedMark is where the shipper remembers the installed plugins tally
 // last took.
 const installedMark = "installed"
 
 // Reread is how far back a shipper under new rules reads again: the span a
-// count of uses covers.
+// count of uses covers, and the span the board's orchestration reads.
 const Reread = 31 * 24 * time.Hour
 
-// reread makes the next round read again every Claude Code transcript
-// written to within Reread, and post again every use an active
-// conversation holds: version 2 posts a plugin's use off the route, which
-// earlier rules counted and kept. Every record is an upsert of a whole
-// minute, so what tally already took lands as it was.
+// reread makes the next round read again every Claude Code transcript and
+// Ion conversation written to within Reread, and post again every use an
+// active conversation holds: version 2 posts a plugin's use off the route,
+// which earlier rules counted and kept, and version 3 posts turns, which
+// earlier rules did not read. A reply already claimed is not counted
+// twice. Every record is an upsert of a whole minute, so what tally
+// already took lands as it was.
 func (s *Shipper) reread(now time.Time) {
 	n := 0
 	for path := range s.files {
-		if !strings.HasPrefix(path, s.cfg.Claude) {
+		if !strings.HasPrefix(path, s.cfg.Claude) && !strings.HasPrefix(path, s.cfg.Ion) {
 			continue
 		}
 		fi, err := os.Stat(path)

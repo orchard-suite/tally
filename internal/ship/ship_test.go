@@ -92,6 +92,7 @@ type fakeTally struct {
 	works   map[string]agents.Work
 	convs   map[string]agents.Conversation
 	buckets map[string]agents.Bucket
+	turns   []agents.Turn
 	posts   int
 	refuse  bool
 }
@@ -121,6 +122,7 @@ func (f *fakeTally) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for _, x := range b.Buckets {
 		f.buckets[x.Conversation+" "+x.Model+" "+x.Minute.Format(time.RFC3339)] = x
 	}
+	f.turns = append(f.turns, b.Turns...)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -182,6 +184,9 @@ func TestRoundPostsWholeMinutesOnceAcrossCopiesAndForks(t *testing.T) {
 	if w := tally.works[lead]; w.Title != "Thing builder" || w.Project != "demo" {
 		t.Fatalf("work %+v", w)
 	}
+	if len(tally.turns) != 1 || tally.turns[0].Conversation != lead || tally.turns[0].Prompts != 1 {
+		t.Fatalf("the person's prompt, in both copies of the project, posts once: %+v", tally.turns)
+	}
 
 	// The unfinished line finishes; the next round posts that minute alone,
 	// and posts nothing it posted before.
@@ -203,7 +208,7 @@ func TestRoundPostsWholeMinutesOnceAcrossCopiesAndForks(t *testing.T) {
 	if err := s.Round(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if tally.posts != posts+1 || len(tally.buckets) != before+1 {
+	if tally.posts != posts+1 || len(tally.buckets) != before+1 || len(tally.turns) != 1 {
 		t.Fatalf("posts %d->%d, buckets %d->%d", posts, tally.posts, before, len(tally.buckets))
 	}
 	if got := tally.buckets[lead+" claude-opus-5-5 2026-11-04T09:07:00Z"].Tokens; got != (agents.Tokens{Requests: 1, Input: 2, CacheRead: 3, Output: 4}) {

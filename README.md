@@ -63,8 +63,12 @@ Code's thread tree (`~/.t3/userdata/statev2.sqlite`, read-only) and posts,
 every minute, what changed: each conversation's tokens by model and minute, which work it
 belongs to, whether it is the lead or a child, and what it used: each skill
 an agent loaded, each slash command a person typed, and each tool an agent
-called, by name and count. It sends ids, titles, names, and counts, never a
-prompt, a reply, a file, or what a tool was asked.
+called, by name and count; and each minute's turns, the lines that started
+an agent's work: prompts, from the person or the lead agent that started
+it, and notices, from a system or a program (a background task done,
+another session's message, a `claude -p` script). It sends ids, titles,
+names, and counts, never a prompt, a reply, a file, or what a tool was
+asked.
 
 - **Work.** A T3 thread a person started, with every thread it delegated
   and every subagent inside them, is one work. T3 runs Claude Code by its
@@ -131,7 +135,7 @@ Who sees what:
 | Who | Sees |
 | --- | --- |
 | Everyone the board admits | The totals, the 13 weeks, and cost by model |
-| `DETAIL_ROLE` | Also spend by user: each machine's cost, tokens, agent hours, and works, named by its owner from `MACHINE_OWNERS` |
+| `DETAIL_ROLE` | Also spend by user: each machine's cost, tokens, agent hours, and works, named by its owner from `MACHINE_OWNERS`; and how each person kept agents busy |
 | `ADMIN_ROLE` | Also the work itself: each work and conversation, its title, project, timeline, and child agents |
 
 The day view shows one day in the viewer's zone: the estimate, agent run
@@ -140,7 +144,36 @@ timeline of lead and child activity zoomed to the hours with work, and the
 cost by user and by model.
 `GET /v1/agents?day=2026-11-04&tz=America/Chicago` is the same as JSON.
 
-Below it, each provider's subscription pool: every account's weekly (or
+### Keeping agents busy
+
+For the detail tier, the view then shows the last two weeks of how each
+person (a machine's owner, or the machine) kept agents working, beside what
+the subscriptions offered over the same days.
+
+- **Working.** An agent works from the turn that starts it to its last
+  reply before the next turn, so a long tool call counts; a turn no reply
+  follows is no work. A conversation with no turns posted works the minutes
+  it replied, bridged as the timeline bridges them.
+- **Ran and width.** How much of each day at least one agent worked, every
+  agent's working time added up, how many worked at once on average while
+  any did, and the most in one minute.
+- **Your hours and waiting.** A person's hours run from their first prompt
+  of the day that started work to their last. A lead waits on its person
+  from its last reply to their next prompt; the board shows how many leads
+  waited at once, on average, inside those hours, and the median minutes to
+  answer. Agents' work outside those hours is shown apart.
+- **Subscriptions.** From the `subscriptions` collector's metrics, each
+  weekly and monthly window's points (each account 100 a window): offered,
+  spread evenly over the window, spent (every rise in an account's used
+  percent), and left unspent at a reset, which are gone for good; and each
+  rotating provider's hours with no account left to run.
+
+`GET /v1/agents/orchestration?from=2026-11-15&to=2026-11-28&tz=America/Chicago`
+is the same as JSON, at most 31 days. T3 Code relays a person's message and
+its own scheduled tasks the same way, so a scheduled task's prompt counts
+as the person's.
+
+Last, each provider's subscription pool: every account's weekly (or
 monthly) limit added up, each account 100%, recorded from the
 `subscriptions` collector's metrics in Prometheus and projected seven days
 ahead at the last three hours' burn, with each account refilling at its

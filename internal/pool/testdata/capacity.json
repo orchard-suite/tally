@@ -1,0 +1,35 @@
+{
+  "readings": [
+    {
+      "Provider": "claude", "Account": "ada@example.com", "Window": "weekly",
+      "Used": [
+        {"Time": "2026-11-10T00:00:00Z", "Value": 50},
+        {"Time": "2026-11-10T06:00:00Z", "Value": 60},
+        {"Time": "2026-11-10T12:00:00Z", "Value": 70},
+        {"Time": "2026-11-10T17:00:00Z", "Value": 70},
+        {"Time": "2026-11-10T19:00:00Z", "Value": 5},
+        {"Time": "2026-11-10T20:00:00Z", "Value": 10},
+        {"Time": "2026-11-11T01:00:00Z", "Value": 10},
+        {"Time": "2026-11-11T05:00:00Z", "Value": 30}
+      ],
+      "Resets": [
+        {"Time": "2026-11-10T00:00:00Z", "Value": 1794333600},
+        {"Time": "2026-11-10T12:00:00Z", "Value": 1794333601},
+        {"Time": "2026-11-10T17:00:00Z", "Value": 1794333600},
+        {"Time": "2026-11-10T19:00:00Z", "Value": 1794938400},
+        {"Time": "2026-11-11T05:00:00Z", "Value": 1794938399}
+      ]
+    },
+    {
+      "Provider": "claude", "Account": "bob@example.com", "Window": "weekly",
+      "Used": [{"Time": "2026-11-10T03:00:00Z", "Value": 20}]
+    }
+  ],
+  "exhausted": {
+    "claude": [
+      {"Time": "2026-11-10T15:00:00Z", "Value": 0},
+      {"Time": "2026-11-10T16:00:00Z", "Value": 1},
+      {"Time": "2026-11-10T17:00:00Z", "Value": 1}
+    ]
+  }
+}

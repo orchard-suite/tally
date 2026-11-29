@@ -197,6 +197,37 @@ func TestAgentViewsFollowRoles(t *testing.T) {
 	if rep.Zone != "America/Chicago" || !rep.From.Equal(time.Date(2026, 11, 4, 0, 0, 0, 0, chicago)) {
 		t.Fatalf("with no tz the day is the board's: %s from %s", rep.Zone, rep.From)
 	}
+
+	// Turns land, and orchestration names each person, so it is the
+	// detail tier's.
+	req, _ = http.NewRequest(http.MethodPost, api.URL+"/v1/usage", strings.NewReader(`{"turns":[{"conversation":"c1","minute":"2026-11-04T16:00:00Z","prompts":1,"notices":0}]}`))
+	req.Header.Set("Authorization", "Bearer secret")
+	if res, err := http.DefaultClient.Do(req); err != nil || res.StatusCode != http.StatusNoContent {
+		t.Fatalf("post turns: %v %v", res, err)
+	}
+	pace := func(roles string) (int, Orchestration) {
+		req, _ := http.NewRequest(http.MethodGet, session.URL+"/v1/agents/orchestration?from=2026-11-04&to=2026-11-05", nil)
+		req.Header.Set("X-Forwarded-Email", "user@example.com")
+		req.Header.Set("X-Forwarded-Groups", roles)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var o Orchestration
+		_ = json.NewDecoder(res.Body).Decode(&o)
+		return res.StatusCode, o
+	}
+	if code, _ := pace("Viewer"); code != http.StatusForbidden {
+		t.Fatalf("a viewer is refused orchestration: %d", code)
+	}
+	code, o := pace("Detail")
+	if code != http.StatusOK || len(o.People) != 1 || o.People[0].Person != "A user" || len(o.People[0].Days) != 2 {
+		t.Fatalf("the detail role sees each person's days: %d %+v", code, o)
+	}
+	if d := o.People[0].Days[0]; d.Prompts != 1 || d.Peak != 1 || d.AgentHours*60 != 2 || o.Capacity != nil {
+		t.Fatalf("the day has its prompt and both agents, one after the other: %+v", d)
+	}
 }
 
 func TestGatewayKeysAreTheDetailTiers(t *testing.T) {

@@ -46,7 +46,8 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   real CLI; CLI versions are pinned in the `Dockerfile`; no dependencies
   beyond the standard library in that package.
 - `internal/agents` is agent work: the batch a shipper posts
-  (`wire.go`, an upsert contract: a bucket carries a whole minute), the
+  (`wire.go`, an upsert contract: a bucket and a turn carry a whole
+  minute), the
   SQLite store at `AGENTS_DB` that only tally opens, the price table, the
   pure day report, and the `agents` collector, which also answers
   `POST /v1/usage` on the API port by bearer token (`SHIP_TOKENS`, hashes
@@ -60,6 +61,11 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   subagent tail); `spend.go` rolls runs up through the items they claimed,
   each minute whole to one item, and `GET /v1/runs/{run}` prices one run
   for the machine that posted it, in the shape a Vantage run record holds.
+  `orchestration.go` is each person's days of agent work: an agent works
+  from a turn to its last reply before the next, a lead waits on its person
+  from its last reply to their next prompt, and a person's hours run from
+  their first prompt that started work to their last; a person is a
+  machine's owner, so it is the detail tier's.
 - `internal/estate/reconcile.go` lines AI up through three lenses, each
   the truth for one thing: the bill for what was paid, the gateway for
   what was used, the shippers for what it was for. Nothing below the bill
@@ -74,7 +80,12 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   in its work (`resolve.go`), and posts whole minutes. It also counts what a
   Claude Code conversation used (`agents.Use`): a tool call once by its id,
   a skill a `Skill` call loads, and a slash command a person typed once by
-  its line, under the model of the conversation's newest reply. It reads a
+  its line, under the model of the conversation's newest reply. It counts
+  the turns that started a conversation's work (`agents.Turn`), each once by
+  its line's id: a prompt, from the person or the lead agent, or a notice,
+  from a system or a program (`promptSource` system, an `sdk-cli` session,
+  an Ion line Ion wrote). A tool's result, a meta line, and a compaction's
+  summary are no turn. A turn goes where its conversation's replies go. It reads a
   tool call's name and nothing of its input but the skill a `Skill` call
   names. A use goes where its replies go on a route. What each format
   promises, and why a rule exists, is in the comments of its reader. It
@@ -105,6 +116,9 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   publishes the shipper binaries this is for (`ship-<version>`).
 - `internal/pool` adds the subscriptions collector's limits into one pool
   per provider and scope and projects it; pure, read from Prometheus.
+  `capacity.go` is the same limits by day: points offered, spent, and left
+  unspent at a reset (a reset is a reset time that moved on after it came,
+  so a second's jitter is none), and each provider's hours exhausted.
 - `internal/estate` adds the collectors up: cost per month by category, each
   namespace's share of the cluster hosts' power (half by requested CPU, half
   by requested memory), right-sizing (the workloads by verdict and what
@@ -134,7 +148,8 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   catalog; the app never writes it itself.
 - `internal/server` answers on two ports. The session port (8080) is the
   board, `GET /v1/costs`, `GET /v1/agents`, `GET /v1/agents/days`,
-  `GET /v1/agents/spend`, `GET /v1/pools`, `GET /v1/gateway/keys`, and the
+  `GET /v1/agents/spend`, `GET /v1/agents/orchestration`, `GET /v1/pools`,
+  `GET /v1/gateway/keys`, and the
   browser telemetry relay; it trusts the front door's `X-Forwarded-Email`
   and `X-Forwarded-Groups`, so only Traefik may reach it. The API port
   (8081) is `/healthz`, `POST /v1/usage`, `DELETE /v1/usage`, by

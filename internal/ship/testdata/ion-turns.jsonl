@@ -1,0 +1,6 @@
+{"createdAt":1794738000000,"workingDirectory":"/home/ada/work"}
+{"id":"e1","type":"message","timestamp":1794738005000,"data":{"role":"user","content":"Plan the release."}}
+{"id":"e2","type":"message","timestamp":1794738010000,"data":{"role":"assistant","model":"claude-opus-5-5","stopReason":"tool_use","content":[{"type":"tool_use","id":"x1","name":"Bash","input":{}}],"usage":{"input_tokens":3,"output_tokens":2}}}
+{"id":"e3","type":"message","timestamp":1794738012000,"data":{"role":"user","content":[{"type":"tool_result","tool_use_id":"x1","content":"ok"}]}}
+{"id":"e4","type":"message","timestamp":1794738070000,"data":{"role":"user","machineAuthored":true,"injectionKind":"background","content":[{"type":"text","text":"The build finished."}]}}
+{"id":"e5","type":"message","timestamp":1794738075000,"data":{"role":"user","content":[{"type":"image"},{"type":"text","text":"Look at this."}]}}

@@ -116,9 +116,21 @@ type ionDispatch struct {
 	ConversationIDs []string `json:"conversationIds"`
 }
 
+// ionPrompt is the part of a person's or a machine's line the shipper
+// reads: who wrote it and the kinds of its blocks, never its words.
+type ionPrompt struct {
+	Role string `json:"role"`
+	// MachineAuthored and InjectionKind mark a line Ion wrote into the
+	// person's side: a notice, not a prompt.
+	MachineAuthored bool            `json:"machineAuthored"`
+	InjectionKind   string          `json:"injectionKind"`
+	Content         json.RawMessage `json:"content"`
+}
+
 var (
 	markUsage    = []byte(`"usage"`)
 	markDispatch = []byte(`"agent_dispatch"`)
+	markIonUser  = []byte(`"role":"user"`)
 )
 
 // ReadIon counts every reply in an Ion conversation file into c and
@@ -148,7 +160,9 @@ func ReadIon(r io.Reader, c *Conv, base IonHeader, claim Claim) (IonHeader, map[
 			continue
 		}
 		usage, dispatch := bytes.Contains(line, markUsage), bytes.Contains(line, markDispatch)
-		if !usage && !dispatch {
+		// A tool's result is a user line too; a turn holds none.
+		user := bytes.Contains(line, markIonUser) && !bytes.Contains(line, markResult)
+		if !usage && !dispatch && !user {
 			continue
 		}
 		var e ionEntry
@@ -161,6 +175,7 @@ func ReadIon(r io.Reader, c *Conv, base IonHeader, claim Claim) (IonHeader, map[
 				continue
 			}
 			countIon(e, c, claim)
+			turnIon(e, c, claim)
 		case "agent_dispatch":
 			var d ionDispatch
 			if json.Unmarshal(e.Data, &d) != nil {
@@ -177,6 +192,34 @@ func ReadIon(r io.Reader, c *Conv, base IonHeader, claim Claim) (IonHeader, map[
 			}
 		}
 	}
+}
+
+// turnIon counts a user line that started the conversation's work, once by
+// its entry's id: a prompt, or a notice when Ion wrote it.
+func turnIon(e ionEntry, c *Conv, claim Claim) {
+	var m ionPrompt
+	if json.Unmarshal(e.Data, &m) != nil || m.Role != "user" || e.ID == "" || e.Timestamp <= 0 || len(m.Content) == 0 {
+		return
+	}
+	if m.Content[0] == '[' {
+		var blocks []block
+		if json.Unmarshal(m.Content, &blocks) != nil || len(blocks) == 0 {
+			return
+		}
+		for _, b := range blocks {
+			if b.Type == "tool_result" {
+				return
+			}
+		}
+	} else if m.Content[0] != '"' {
+		return
+	}
+	key := useKey("turn:ion:" + e.ID)
+	if _, ok := c.Seen[key]; ok || !claim(key) {
+		return
+	}
+	c.Seen[key] = struct{}{}
+	turn(c, m.MachineAuthored || m.InjectionKind != "", time.UnixMilli(e.Timestamp))
 }
 
 func countIon(e ionEntry, c *Conv, claim Claim) {

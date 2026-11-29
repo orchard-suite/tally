@@ -20,6 +20,7 @@ type Batch struct {
 	Conversations []Conversation `json:"conversations,omitempty"`
 	Buckets       []Bucket       `json:"buckets,omitempty"`
 	Uses          []Use          `json:"uses,omitempty"`
+	Turns         []Turn         `json:"turns,omitempty"`
 	// Installed is every plugin the machine has installed, when the shipper
 	// says: the whole list, replacing what the machine said before. Nil says
 	// nothing; an empty list says it has none.
@@ -94,6 +95,19 @@ type Use struct {
 	Kind         string    `json:"kind"`
 	Name         string    `json:"name"`
 	Count        int64     `json:"count"`
+}
+
+// Turn is what started one conversation's work in one minute. A prompt is
+// a person's line, or a lead agent's to the agent it started; a notice is
+// a system's or a program's, such as a background task done, another
+// session's message, or a script's.
+// It counts who started the work and never what was said. It is an upsert
+// like a bucket: it carries the whole minute's counts.
+type Turn struct {
+	Conversation string    `json:"conversation"`
+	Minute       time.Time `json:"minute"`
+	Prompts      int64     `json:"prompts"`
+	Notices      int64     `json:"notices"`
 }
 
 // Kinds of use. A skill is one the agent loaded; a command is a slash
@@ -171,7 +185,7 @@ const (
 
 // Validate refuses a batch the store must not take.
 func (b Batch) Validate() error {
-	if n := len(b.Works) + len(b.Conversations) + len(b.Buckets) + len(b.Uses); n == 0 && b.Installed == nil {
+	if n := len(b.Works) + len(b.Conversations) + len(b.Buckets) + len(b.Uses) + len(b.Turns); n == 0 && b.Installed == nil {
 		return errors.New("empty batch")
 	} else if n > MaxRecords {
 		return fmt.Errorf("%d records, more than %d", n, MaxRecords)
@@ -240,6 +254,14 @@ func (b Batch) Validate() error {
 		}
 		if u.Count < 0 {
 			return fmt.Errorf("use %s: a negative count", u.Conversation)
+		}
+	}
+	for _, t := range b.Turns {
+		if err := id("turn conversation", t.Conversation); err != nil {
+			return err
+		}
+		if t.Minute.IsZero() || !t.Minute.Equal(t.Minute.Truncate(time.Minute)) || t.Prompts < 0 || t.Notices < 0 {
+			return fmt.Errorf("turn %s: not a whole minute or a negative count", t.Conversation)
 		}
 	}
 	return nil

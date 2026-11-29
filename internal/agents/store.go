@@ -77,6 +77,15 @@ CREATE TABLE IF NOT EXISTS uses (
   PRIMARY KEY (machine, conversation, model, minute, kind, name)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS uses_minute ON uses(minute);
+CREATE TABLE IF NOT EXISTS turns (
+  machine      TEXT NOT NULL,
+  conversation TEXT NOT NULL,
+  minute       INTEGER NOT NULL,
+  prompts      INTEGER NOT NULL,
+  notices      INTEGER NOT NULL,
+  PRIMARY KEY (machine, conversation, minute)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS turns_minute ON turns(minute);
 CREATE TABLE IF NOT EXISTS installed (
   machine     TEXT NOT NULL,
   name        TEXT NOT NULL,
@@ -134,6 +143,18 @@ func (s *Store) Apply(ctx context.Context, machine string, b Batch, now time.Tim
 			}
 		}
 	}
+	if len(b.Turns) > 0 {
+		st, err := tx.PrepareContext(ctx, `INSERT OR REPLACE INTO turns (machine, conversation, minute, prompts, notices) VALUES (?, ?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		for _, t := range b.Turns {
+			if _, err := st.ExecContext(ctx, machine, t.Conversation, t.Minute.Unix(), t.Prompts, t.Notices); err != nil {
+				return err
+			}
+		}
+	}
 	if b.Installed != nil {
 		// The whole list: what the machine no longer has goes with the rest.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM installed WHERE machine = ?`, machine); err != nil {
@@ -162,7 +183,7 @@ func (s *Store) Withdraw(ctx context.Context, machine string) (int64, error) {
 	}
 	defer tx.Rollback()
 	var buckets int64
-	for _, table := range []string{"usage", "uses", "installed", "conversations", "works", "machines"} {
+	for _, table := range []string{"usage", "uses", "turns", "installed", "conversations", "works", "machines"} {
 		res, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE machine = ?`, machine)
 		if err != nil {
 			return 0, err
@@ -214,6 +235,41 @@ WHERE `+where, args...)
 		var minute int64
 		if err := r.Scan(&x.Machine, &x.Conversation, &x.Parent, &x.Role, &x.Work, &x.WorkTitle, &x.Project, &x.Model, &minute,
 			&x.Requests, &x.Input, &x.CacheWrite5m, &x.CacheWrite1h, &x.CacheRead, &x.Output); err != nil {
+			return nil, err
+		}
+		x.Minute = time.Unix(minute, 0).UTC()
+		out = append(out, x)
+	}
+	return out, r.Err()
+}
+
+// TurnRow is one conversation's turns in one minute, with its role.
+type TurnRow struct {
+	Machine      string
+	Conversation string
+	Role         string
+	Minute       time.Time
+	Prompts      int64
+	Notices      int64
+}
+
+// Turns are every conversation's turns from from up to to. A conversation
+// tally has not been told about yet is a lead, as its buckets are.
+func (s *Store) Turns(ctx context.Context, from, to time.Time) ([]TurnRow, error) {
+	r, err := s.db.QueryContext(ctx, `
+SELECT t.machine, t.conversation, coalesce(c.role, 'lead'), t.minute, t.prompts, t.notices
+FROM turns t
+LEFT JOIN conversations c ON c.machine = t.machine AND c.id = t.conversation
+WHERE t.minute >= ? AND t.minute < ?`, from.Unix(), to.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	var out []TurnRow
+	for r.Next() {
+		var x TurnRow
+		var minute int64
+		if err := r.Scan(&x.Machine, &x.Conversation, &x.Role, &minute, &x.Prompts, &x.Notices); err != nil {
 			return nil, err
 		}
 		x.Minute = time.Unix(minute, 0).UTC()

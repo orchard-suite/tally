@@ -538,3 +538,13 @@ button.cell:hover { box-shadow: 0 0 0 2px var(--ink-2); }
   .pchart { margin-left: 44px; height: 150px; }
   .pchart:not(.compact) .lbl.x.odd { display: none; }
 }
+
+/* Keeping agents busy: a column a day, how much of it agents ran. */
+.pace-days { display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 6px; align-items: end; margin: 4px 0 0; }
+.pd { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
+.pd-w { font-size: 11.5px; color: var(--mute); height: 15px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pd-bar { width: 100%; height: 96px; display: flex; align-items: flex-end; background: var(--track); border-radius: 4px; overflow: hidden; }
+.pd-bar i { flex: 1; background: var(--c-ai); border-radius: 3px 3px 0 0; }
+.pd-d { font-size: 12px; color: var(--mute); }
+.sw.pd-sw { background: var(--c-ai); }
+@media (max-width: 520px) { .pace-days { gap: 3px; } .pd-w { font-size: 10px; } }

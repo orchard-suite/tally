@@ -1,7 +1,8 @@
 // Agent work: what the machines' agents did, at API prices. A sentence says
 // the month and what it is worth against the plans; the quarter is a square
 // a day; a picked day opens below with its works on a timeline; then each
-// subscription pool's limit, recorded and projected.
+// subscription pool's limit, recorded and projected. For the detail tier,
+// how each person kept agents working over two weeks sits between them.
 (function () {
   "use strict";
   var T, fmt, el, svg, say;
@@ -11,6 +12,7 @@
   var tz = null;
   var day = null; // YYYY-MM-DD, or null for today
   var WEEKS = 13;
+  var PACE_DAYS = 14;
   var quarter = null, plans = 0, built = false;
   var parts = {};
 
@@ -80,6 +82,19 @@
     d.appendChild(parts.day);
     host.appendChild(d);
 
+    var o = el("section", "sec");
+    o.id = "pace";
+    o.hidden = true;
+    var oh = el("div", "sec-head");
+    oh.appendChild(el("h2", null, "Keeping agents busy")).id = "h-pace";
+    o.setAttribute("aria-labelledby", "h-pace");
+    o.appendChild(oh);
+    o.appendChild(el("p", "say", "The last two weeks. An agent works from the prompt that starts it to its last reply, so a long tool call counts. Your hours run from your first prompt of the day to your last; a lead waits on you from its last reply to your next prompt."));
+    parts.pace = el("div", "pace-box");
+    o.appendChild(parts.pace);
+    parts.paceSection = o;
+    host.appendChild(o);
+
     var p = el("section", "sec");
     p.id = "pools";
     p.hidden = true;
@@ -101,18 +116,19 @@
     var started = performance.now();
     return loadDay().then(function () {
       T.metric("agents_ready", { ready_ms: Math.round(performance.now() - started) });
-      return Promise.all([loadQuarter(), loadPools(), T.costs().then(function (b) { plans = (b.ai || []).reduce(function (s, a) { return s + (a.cost_per_month || 0); }, 0); }, function () {})]);
+      return Promise.all([loadQuarter(), loadPace(), loadPools(), T.costs().then(function (b) { plans = (b.ai || []).reduce(function (s, a) { return s + (a.cost_per_month || 0); }, 0); }, function () {})]);
     }).then(lede);
   }
 
   // The rail's index, with each section's figure once it is read.
-  var fig = { quarter: "", day: "", pools: "", poolsTone: "" };
+  var fig = { quarter: "", day: "", pace: "", pools: "", poolsTone: "", paced: false };
   function figures() {
     T.index([
       { view: "agents", id: "quarter", label: "13 weeks", value: fig.quarter },
       { view: "agents", id: "day", label: day ? "The day" : "Today", value: fig.day },
+      fig.paced ? { view: "agents", id: "pace", label: "Busy", value: fig.pace } : null,
       { view: "agents", id: "pools", label: "Pools", value: fig.pools, tone: fig.poolsTone }
-    ]);
+    ].filter(Boolean));
   }
 
   // ---------- the lede
@@ -455,6 +471,97 @@
   function place(node, s, e, total) {
     node.style.left = (Math.max(0, s) / total * 100).toFixed(3) + "%";
     node.style.width = Math.max(0.25, (Math.min(total, e) - Math.max(0, s)) / total * 100).toFixed(3) + "%";
+  }
+
+  // ---------- keeping agents busy
+
+  function loadPace() {
+    var to = today(), from = shift(to, -(PACE_DAYS - 1));
+    return T.getJSON("/v1/agents/orchestration?from=" + from + "&to=" + to + tzq()).then(function (o) {
+      parts.paceSection.hidden = false;
+      fig.paced = true;
+      renderPace(o);
+      if (T.current() === "agents") figures();
+    }).catch(function (err) {
+      // Not the detail tier, or the collector is off: the section stays hidden.
+      if (err.status === 403 || err.status === 404) return;
+      parts.paceSection.hidden = false;
+      parts.pace.textContent = "";
+      parts.pace.appendChild(el("p", "empty", "How agents were kept busy could not be read."));
+      T.error(err);
+    });
+  }
+
+  function mins(m) { return m >= 90 ? hours(m / 60) : Math.round(m) + "m"; }
+
+  function renderPace(o) {
+    var box = parts.pace;
+    box.textContent = "";
+    if (!o.people.length) { box.appendChild(el("p", "empty", "No agent work in the last two weeks.")); fig.pace = ""; return; }
+    var many = o.people.length > 1;
+    o.people.forEach(function (p, i) {
+      var t = p.total;
+      if (i === 0) fig.pace = fmt.pct(t.busy_hours / (t.hours || 1));
+      if (many) {
+        var h = el("div", "sub-head");
+        h.appendChild(el("h3", null, p.person));
+        h.appendChild(el("span", "note", p.machines.join(", ")));
+        box.appendChild(h);
+      }
+      var who = many ? "Their" : "Your";
+      box.appendChild(say("p", "day-lede", [who + " agents worked ", [hours(t.agent_hours), "fig"], ", ", [t.width ? t.width.toFixed(1) : "0", "fig"], " at once on average while any ran and " + t.peak + " at most. At least one ran ", [fmt.pct(t.busy_hours / (t.hours || 1)), "fig"], " of the two weeks."]));
+      var bits = [];
+      if (t.busy_hours) bits.push(hours(t.away_hours) + " of that ran outside " + (many ? "their" : "your") + " hours.");
+      if (t.present_hours) bits.push("Inside them, " + (t.waiting_hours / t.present_hours).toFixed(1) + " leads waited on " + (many ? "them" : "you") + " at once on average" + (t.answer_minutes != null ? ", and " + (many ? "they" : "you") + " answered in " + mins(t.answer_minutes) + " at the median" : "") + ".");
+      if (t.items) bits.push("The runs worked " + fmt.plural(t.items, "Vantage item") + ".");
+      if (bits.length) box.appendChild(el("p", "say", bits.join(" ")));
+      box.appendChild(paceDays(p.days));
+    });
+    if (o.capacity) capacity(box, o.capacity);
+  }
+
+  // A column a day: how much of it agents ran, and how many at once.
+  function paceDays(days) {
+    var grid = el("div", "pace-days");
+    grid.setAttribute("role", "img");
+    grid.setAttribute("aria-label", days.map(function (d) { return d.day + ": ran " + fmt.pct(d.busy_hours / (d.hours || 1)) + ", " + d.width.toFixed(1) + " at once"; }).join("; "));
+    days.forEach(function (d) {
+      var col = el("div", "pd");
+      col.title = local(d.day).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) + ": ran " + hours(d.busy_hours) + ", " + d.width.toFixed(1) + " at once, " + d.peak + " at most" + (d.present_hours ? "; " + (d.waiting_hours / d.present_hours).toFixed(1) + " leads waiting on you at once" : "");
+      col.appendChild(el("span", "pd-w", d.busy_hours ? "×" + d.width.toFixed(1) : ""));
+      var bar = el("div", "pd-bar");
+      var f = el("i");
+      f.style.height = (d.busy_hours ? Math.max(2, d.busy_hours / (d.hours || 1) * 100) : 0).toFixed(1) + "%";
+      bar.appendChild(f);
+      col.appendChild(bar);
+      col.appendChild(el("span", "pd-d", local(d.day).toLocaleDateString("en-US", { weekday: "narrow" })));
+      grid.appendChild(col);
+    });
+    var lg = el("div", "legend");
+    var sp = el("span");
+    sp.appendChild(el("i", "sw pd-sw"));
+    sp.appendChild(document.createTextNode("share of the day at least one agent ran; above it, how many ran at once"));
+    lg.appendChild(sp);
+    var wrap = el("div");
+    wrap.appendChild(grid);
+    wrap.appendChild(lg);
+    return wrap;
+  }
+
+  // What the subscriptions offered over the same days, and what they lost.
+  function capacity(box, c) {
+    if (!c.windows.length) return;
+    var h = el("div", "sub-head");
+    h.appendChild(el("h3", null, "Subscriptions"));
+    h.appendChild(el("span", "note", "each account is 100 points a window"));
+    box.appendChild(h);
+    c.windows.forEach(function (w) {
+      var t = w.total, used = t.offered ? t.spent / t.offered : 0;
+      var sub = fmt.plural(w.accounts, "account") + " · " + w.window + (t.resets ? " · " + fmt.plural(t.resets, "reset") : "");
+      line(box, cap(w.provider) + (w.scope ? " " + w.scope : ""), sub, Math.min(1, used), fmt.pct(used) + " spent", t.lost >= 1 ? (t.lost / 100).toFixed(1) + " accounts' worth lost at resets" : "nothing lost at resets");
+    });
+    var walls = c.blocked.filter(function (b) { return b.total_hours > 0; });
+    if (walls.length) box.appendChild(el("p", "note", walls.map(function (b) { return cap(b.provider) + " had no account left for " + hours(b.total_hours) + "."; }).join(" ")));
   }
 
   // ---------- pools

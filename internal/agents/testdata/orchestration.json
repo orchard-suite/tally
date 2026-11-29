@@ -1,0 +1,34 @@
+{
+  "owners": {"studio-mac": "Ada", "build-box": "Ada"},
+  "claims": [
+    {"run": "s1", "item": "ATL-1", "agent": "claude-code", "at": "2026-11-10T08:00:00Z"},
+    {"run": "s2", "item": "ATL-2", "agent": "claude-code", "at": "2026-11-10T22:00:00Z"}
+  ],
+  "rows": [
+    {"machine": "studio-mac", "conversation": "claude:s1", "role": "lead", "minute": "2026-11-10T09:00:00Z"},
+    {"machine": "studio-mac", "conversation": "claude:s1", "role": "lead", "minute": "2026-11-10T09:02:00Z"},
+    {"machine": "studio-mac", "conversation": "claude:s1", "role": "lead", "minute": "2026-11-10T09:10:00Z"},
+    {"machine": "studio-mac", "conversation": "claude:s1", "role": "lead", "minute": "2026-11-10T09:20:00Z"},
+    {"machine": "studio-mac", "conversation": "claude:s1", "role": "lead", "minute": "2026-11-10T09:25:00Z"},
+    {"machine": "studio-mac", "conversation": "claude:s1", "role": "lead", "minute": "2026-11-10T10:00:00Z"},
+    {"machine": "studio-mac", "conversation": "claude:s1", "role": "lead", "minute": "2026-11-10T10:30:00Z"},
+    {"machine": "studio-mac", "conversation": "claude:s1", "role": "lead", "minute": "2026-11-10T10:31:00Z"},
+    {"machine": "studio-mac", "conversation": "claude:s1/a1", "role": "child", "minute": "2026-11-10T09:03:00Z"},
+    {"machine": "studio-mac", "conversation": "claude:s1/a1", "role": "child", "minute": "2026-11-10T09:08:00Z"},
+    {"machine": "build-box", "conversation": "claude:s2", "role": "lead", "minute": "2026-11-10T22:00:00Z"},
+    {"machine": "build-box", "conversation": "claude:s2", "role": "lead", "minute": "2026-11-10T22:01:00Z"},
+    {"machine": "build-box", "conversation": "claude:s2", "role": "lead", "minute": "2026-11-10T22:03:00Z"},
+    {"machine": "build-box", "conversation": "claude:s3", "role": "lead", "minute": "2026-11-09T23:55:00Z"},
+    {"machine": "build-box", "conversation": "claude:s3", "role": "lead", "minute": "2026-11-10T00:05:00Z"}
+  ],
+  "turns": [
+    {"machine": "studio-mac", "conversation": "claude:s1", "role": "lead", "minute": "2026-11-10T09:00:00Z", "prompts": 1},
+    {"machine": "studio-mac", "conversation": "claude:s1", "role": "lead", "minute": "2026-11-10T09:20:00Z", "prompts": 1},
+    {"machine": "studio-mac", "conversation": "claude:s1", "role": "lead", "minute": "2026-11-10T10:00:00Z", "notices": 1},
+    {"machine": "studio-mac", "conversation": "claude:s1", "role": "lead", "minute": "2026-11-10T10:30:00Z", "prompts": 1},
+    {"machine": "studio-mac", "conversation": "claude:s1", "role": "lead", "minute": "2026-11-10T10:40:00Z", "prompts": 1},
+    {"machine": "studio-mac", "conversation": "claude:s1/a1", "role": "child", "minute": "2026-11-10T09:03:00Z", "prompts": 1},
+    {"machine": "build-box", "conversation": "claude:s3", "role": "lead", "minute": "2026-11-09T23:50:00Z", "prompts": 1},
+    {"machine": "node-1", "conversation": "claude:x", "role": "lead", "minute": "2026-11-10T12:00:00Z", "prompts": 1}
+  ]
+}

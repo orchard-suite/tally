@@ -1,0 +1,9 @@
+{"type":"user","uuid":"t1","timestamp":"2026-11-15T10:00:05Z","promptSource":"typed","message":{"role":"user","content":"Please fix the board."}}
+{"type":"assistant","timestamp":"2026-11-15T10:00:30Z","requestId":"r1","message":{"id":"m1","model":"claude-opus-5-5","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}],"usage":{"input_tokens":10,"output_tokens":5}}}
+{"type":"user","uuid":"t2","timestamp":"2026-11-15T10:00:40Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"a file"}]}}
+{"type":"user","uuid":"t3","timestamp":"2026-11-15T10:00:41Z","isMeta":true,"message":{"role":"user","content":"[Image: original 100x100]"}}
+{"type":"user","uuid":"t4","timestamp":"2026-11-15T10:05:00Z","promptSource":"system","turnOrigin":"task_notification","message":{"role":"user","content":"<task-notification>done</task-notification>"}}
+{"type":"user","uuid":"t5","timestamp":"2026-11-15T10:06:00Z","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued."}}
+{"type":"user","uuid":"t6","timestamp":"2026-11-15T10:07:10Z","promptSource":"sdk","message":{"role":"user","content":[{"type":"text","text":"Now the tests, and mention tool_result in passing."}]}}
+{"type":"user","uuid":"t7","timestamp":"2026-11-15T10:07:50Z","message":{"role":"user","content":"<command-message>recap</command-message>\n<command-name>/recap</command-name>"}}
+{"type":"user","uuid":"t8","timestamp":"2026-11-15T10:09:00Z","entrypoint":"sdk-cli","message":{"role":"user","content":"Summarize the build log."}}

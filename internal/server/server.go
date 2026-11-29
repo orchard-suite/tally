@@ -156,6 +156,7 @@ func (s *Server) Session() http.Handler {
 	handle("GET /v1/agents/days", s.agentDays)
 	handle("GET /v1/agents/uses", s.agentUses)
 	handle("GET /v1/agents/spend", s.agentSpend)
+	handle("GET /v1/agents/orchestration", s.agentOrchestration)
 	handle("GET /v1/pools", s.pools)
 	handle("GET /v1/gateway/keys", s.gatewayKeys)
 	mux.Handle("POST /api/telemetry", s.gate.Wrap(s.relay))
@@ -379,6 +380,61 @@ func (s *Server) agentSpend(w http.ResponseWriter, r *http.Request) {
 	}
 	users, _ := s.sees(r)
 	writeJSON(w, rep.Limit(users))
+}
+
+// Orchestration is GET /v1/agents/orchestration: how each person kept
+// agents working, day by day, and what the subscriptions offered and lost
+// over the same days. Capacity is absent when it could not be read.
+type Orchestration struct {
+	agents.Orchestration
+	Capacity *pool.Capacity `json:"capacity,omitempty"`
+}
+
+// agentOrchestration is GET /v1/agents/orchestration?from=2006-01-02&to=2006-01-02:
+// each person's days from from through to, at most agents.MaxPaceDays, in
+// tz or the board's zone, beside the subscriptions' capacity from
+// Prometheus. It names each person, so it is the detail tier's.
+func (s *Server) agentOrchestration(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Agents == nil {
+		http.Error(w, "the agents collector is off", http.StatusNotFound)
+		return
+	}
+	if users, _ := s.sees(r); !users {
+		http.Error(w, "orchestration by person needs the detail role", http.StatusForbidden)
+		return
+	}
+	q := r.URL.Query()
+	loc, err := s.zone(q.Get("tz"))
+	if err != nil {
+		http.Error(w, "tz is not a zone", http.StatusBadRequest)
+		return
+	}
+	from, err1 := time.ParseInLocation(time.DateOnly, q.Get("from"), loc)
+	to, err2 := time.ParseInLocation(time.DateOnly, q.Get("to"), loc)
+	if err1 != nil || err2 != nil || to.Before(from) || to.Sub(from) >= agents.MaxPaceDays*24*time.Hour {
+		http.Error(w, fmt.Sprintf("from and to are dates, from first, at most %d days", agents.MaxPaceDays), http.StatusBadRequest)
+		return
+	}
+	end := to.AddDate(0, 0, 1)
+	ctx := r.Context()
+	o, err := s.cfg.Agents.Orchestration(ctx, from, end, loc)
+	if err != nil {
+		s.log.ErrorContext(ctx, "agent orchestration failed", "error", err)
+		http.Error(w, "orchestration failed", http.StatusInternalServerError)
+		return
+	}
+	out := Orchestration{Orchestration: o}
+	if s.prom != nil {
+		c, err := pool.QueryCapacity(ctx, s.prom, from, end, time.Now(), loc)
+		if err != nil {
+			s.inst.Upstream(ctx, "prometheus", collect.Failed)
+			s.log.WarnContext(ctx, "capacity not read", "error", err)
+		} else {
+			s.inst.Upstream(ctx, "prometheus", collect.OK)
+			out.Capacity = &c
+		}
+	}
+	writeJSON(w, out)
 }
 
 // GatewayKeys is GET /v1/gateway/keys: what every AI gateway key used in

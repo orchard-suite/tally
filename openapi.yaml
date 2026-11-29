@@ -199,6 +199,50 @@ paths:
         "403": { $ref: "#/components/responses/NotYours" }
         "404": { $ref: "#/components/responses/AgentsOff" }
         "500": { $ref: "#/components/responses/Failed" }
+  /v1/agents/orchestration:
+    get:
+      operationId: getAgentOrchestration
+      tags: [costs]
+      summary: How each person kept agents working, and what the subscriptions offered
+      description: |
+        Every day from `from` through `to`, at most 31, for each person (a
+        machine's owner, or the machine when it has none): how long at least
+        one agent worked, every agent's working time added up, how many
+        worked at once on average and at the most, the person's time from
+        their first prompt to their last, agents' work outside it, lead
+        agents' time waiting on the person inside it, the median minutes the
+        person took to answer, and how many Vantage items the runs worked.
+        An agent works from the turn that starts it to its last reply before
+        the next turn. Beside it, from the subscriptions collector's limits
+        in Prometheus, each weekly and monthly window's points offered,
+        spent, and left unspent at a reset, and each rotating provider's
+        hours with no account left; it is left out when it cannot be read.
+        It names each person, so only a person with the detail role sees it.
+      security:
+        - frontDoor: []
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: The first day, as a date.
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          required: true
+          description: The last day, as a date, on or after `from` and at most 30 days after it.
+          schema: { type: string, format: date }
+        - $ref: "#/components/parameters/Zone"
+      responses:
+        "200":
+          description: The orchestration.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Orchestration" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/SignedOut" }
+        "403": { $ref: "#/components/responses/NotYours" }
+        "404": { $ref: "#/components/responses/AgentsOff" }
+        "500": { $ref: "#/components/responses/Failed" }
   /v1/runs/{run}:
     get:
       operationId: getRunCost
@@ -867,6 +911,78 @@ components:
         cost: { type: number }
         agent_hours: { type: number }
         works: { type: integer }
+    Orchestration:
+      type: object
+      required: [from, to, zone, people]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        zone: { type: string }
+        people:
+          type: array
+          description: The person whose agents worked longest first.
+          items: { $ref: "#/components/schemas/Pace" }
+        capacity: { $ref: "#/components/schemas/SubscriptionCapacity" }
+    Pace:
+      type: object
+      required: [person, machines, total, days]
+      properties:
+        person: { type: string }
+        machines: { type: array, items: { type: string } }
+        total: { $ref: "#/components/schemas/PaceDay" }
+        days: { type: array, items: { $ref: "#/components/schemas/PaceDay" } }
+    PaceDay:
+      type: object
+      description: One day, or the whole span when day is left out.
+      required: [hours, busy_hours, agent_hours, width, peak, present_hours, away_hours, waiting_hours, prompts, items]
+      properties:
+        day: { type: string, format: date }
+        hours: { type: number, description: How long the day is. }
+        busy_hours: { type: number, description: Time at least one agent worked. }
+        agent_hours: { type: number, description: Every agent's working time added up. }
+        width: { type: number, description: Agents working at once, on average, while any did. }
+        peak: { type: integer, description: The most agents working in one minute. }
+        present_hours: { type: number, description: From the person's first prompt of the day to their last. }
+        away_hours: { type: number, description: Agents' work outside the person's span. }
+        waiting_hours: { type: number, description: Lead agents' time waiting on the person inside their span, added up. }
+        answer_minutes: { type: number, description: The median minutes from a lead going quiet to the person's next prompt; left out with no answer. }
+        prompts: { type: integer }
+        items: { type: integer, description: Vantage items the person's agent runs worked. }
+    SubscriptionCapacity:
+      type: object
+      required: [windows, blocked]
+      properties:
+        windows:
+          type: array
+          items:
+            type: object
+            required: [provider, window, accounts, total, days]
+            properties:
+              provider: { type: string }
+              scope: { type: string }
+              window: { type: string, enum: [weekly, monthly] }
+              accounts: { type: integer }
+              total: { $ref: "#/components/schemas/CapacityDay" }
+              days: { type: array, items: { $ref: "#/components/schemas/CapacityDay" } }
+        blocked:
+          type: array
+          items:
+            type: object
+            required: [provider, total_hours, hours]
+            properties:
+              provider: { type: string }
+              total_hours: { type: number }
+              hours: { type: array, description: "Each day's hours with every account at the rotation bar.", items: { type: number } }
+    CapacityDay:
+      type: object
+      description: Points, every account worth 100 a window.
+      required: [offered, spent, lost, resets]
+      properties:
+        day: { type: string, format: date }
+        offered: { type: number, description: What the accounts that read that day could spend, each window spread evenly over its length. }
+        spent: { type: number, description: Every rise in an account's used percent. }
+        lost: { type: number, description: What the windows that reset that day left unspent. }
+        resets: { type: integer }
     RunCost:
       type: object
       required: [run, amount, currency, tokens, conversations]
@@ -1042,6 +1158,17 @@ components:
               kind: { type: string, enum: [skill, command, tool] }
               name: { type: string, minLength: 1, maxLength: 200 }
               count: { type: integer, minimum: 0 }
+        turns:
+          type: array
+          description: What started each conversation's work in one minute. A prompt is a person's line, or a lead agent's to the agent it started; a notice is a system's, such as a background task done. An upsert, like a bucket. It counts who started the work, never what was said.
+          items:
+            type: object
+            required: [conversation, minute, prompts, notices]
+            properties:
+              conversation: { type: string, minLength: 1, maxLength: 200 }
+              minute: { type: string, format: date-time, description: A whole minute. }
+              prompts: { type: integer, minimum: 0 }
+              notices: { type: integer, minimum: 0 }
         installed:
           type: object
           description: Every plugin the machine has installed, whole, replacing what it said before. Left out, it says nothing; with no plugins, it has none.
