@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.1](https://github.com/orchard-suite/tally/compare/v1.7.0...v1.7.1) (2026-11-30)
+
+### Bug Fixes
+
+* **tally:** release through the pipeline kit ([bbb211b](https://github.com/orchard-suite/tally/commit/bbb211bed6f8126a84c5c9c501abea56bebc5772))
+
 ## [1.7.0](https://github.com/orchard-suite/tally/compare/v1.6.0...v1.7.0) (2026-11-29)
 
 ### Features
