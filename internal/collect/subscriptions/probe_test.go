@@ -261,3 +261,68 @@ func TestCommandReturnsSoonAfterItsDeadline(t *testing.T) {
 		t.Fatalf("the read took %s past a 200ms deadline", took)
 	}
 }
+
+// fakeClaude puts a claude on PATH that keeps a session marker and a
+// half-written config under its own pid, answers the usage request, then
+// runs tail: what it does once the answer is out.
+func fakeClaude(t *testing.T, tail string) Account {
+	t.Helper()
+	bin := t.TempDir()
+	var res map[string]any
+	if err := json.Unmarshal(fixture(t, "claude-usage.json"), &res); err != nil {
+		t.Fatal(err)
+	}
+	res["response"].(map[string]any)["request_id"] = claudeRequestID
+	answer, _ := json.Marshal(res)
+	script := "#!/bin/sh\n" +
+		"mkdir -p \"$CLAUDE_CONFIG_DIR/sessions\"\n" +
+		"touch \"$CLAUDE_CONFIG_DIR/sessions/$$.json\" \"$CLAUDE_CONFIG_DIR/.claude.json.tmp.$$.abc\"\n" +
+		"read line\n" +
+		"cat <<'JSON'\n" + string(answer) + "\nJSON\n" +
+		tail + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return Account{Provider: "claude", Email: "a@example.org", Home: t.TempDir(), homeEnv: "CLAUDE_CONFIG_DIR"}
+}
+
+func leftovers(t *testing.T, home string) []string {
+	t.Helper()
+	var left []string
+	filepath.WalkDir(home, func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			left = append(left, strings.TrimPrefix(path, home))
+		}
+		return nil
+	})
+	return left
+}
+
+// A usage read ends the CLI's input and lets it exit on its own, so the CLI
+// removes its own session marker and temporary config.
+func TestClaudeUsageLetsTheCLIExitCleanly(t *testing.T) {
+	a := fakeClaude(t, "cat >/dev/null\nrm -f \"$CLAUDE_CONFIG_DIR/sessions/$$.json\" \"$CLAUDE_CONFIG_DIR\"/.claude.json.tmp.$$.*")
+	if _, err := claudeUsage(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	if left := leftovers(t, a.Home); len(left) > 0 {
+		t.Fatalf("the read left %v", left)
+	}
+}
+
+// A CLI that does not exit once its input ends is killed, and what it left
+// under its pid is removed.
+func TestClaudeUsageTidiesACLIItHadToKill(t *testing.T) {
+	a := fakeClaude(t, "trap '' TERM\nexec sleep 30")
+	start := time.Now()
+	if _, err := claudeUsage(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > claudeExitGrace+commandWaitDelay+time.Second {
+		t.Fatalf("the read took %s", took)
+	}
+	if left := leftovers(t, a.Home); len(left) > 0 {
+		t.Fatalf("the read left %v", left)
+	}
+}

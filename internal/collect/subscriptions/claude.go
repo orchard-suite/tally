@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -24,7 +25,9 @@ func readClaude(ctx context.Context, a Account) ([]Limit, error) {
 
 	// Signed out exits non-zero with the same JSON, so the output is read
 	// either way.
-	out, _ := a.command(ctx, "claude", "auth", "status", "--json").Output()
+	statusCmd := a.command(ctx, "claude", "auth", "status", "--json")
+	out, _ := statusCmd.Output()
+	claudeTidy(a.Home, statusCmd.Process)
 	var status struct {
 		LoggedIn         bool   `json:"loggedIn"`
 		Email            string `json:"email"`
@@ -88,9 +91,15 @@ func claudeUsage(ctx context.Context, a Account) ([]byte, error) {
 		return nil, fmt.Errorf("start claude: %w", err)
 	}
 	defer func() {
+		// Closing stdin ends the stream, and the CLI exits on its own,
+		// removing its session marker and any half-written config. A
+		// SIGKILL here left both behind on every read until the volume ran
+		// out of inodes. Only a CLI that does not exit in time is killed.
 		stdin.Close()
-		cmd.Process.Kill()
+		kill := time.AfterFunc(claudeExitGrace, func() { cmd.Process.Kill() })
 		cmd.Wait()
+		kill.Stop()
+		claudeTidy(a.Home, cmd.Process)
 	}()
 	req := fmt.Sprintf(`{"type":"control_request","request_id":%q,"request":{"subtype":"get_usage"}}`+"\n", claudeRequestID)
 	if _, err := stdin.Write([]byte(req)); err != nil {
@@ -113,6 +122,26 @@ func claudeUsage(ctx context.Context, a Account) ([]byte, error) {
 		return nil, fmt.Errorf("claude did not answer the usage request: %w", ctx.Err())
 	}
 	return nil, errors.New("claude exited without answering the usage request")
+}
+
+// claudeExitGrace is how long the CLI has to exit after its input ends.
+const claudeExitGrace = 5 * time.Second
+
+// claudeTidy removes what a finished CLI run may have left in the account's
+// folder under its own process id: its session marker, sessions/<pid>.json,
+// and the temporary files of a config write, .claude.json.tmp.<pid>.*. A run
+// that exits on its own removes both; a run killed at its deadline does not.
+// The process has exited, so nothing still holds them.
+func claudeTidy(home string, p *os.Process) {
+	if p == nil {
+		return
+	}
+	pid := strconv.Itoa(p.Pid)
+	os.Remove(filepath.Join(home, "sessions", pid+".json"))
+	tmps, _ := filepath.Glob(filepath.Join(home, ".claude.json.tmp."+pid+".*"))
+	for _, f := range tmps {
+		os.Remove(f)
+	}
 }
 
 type claudeWindow struct {
