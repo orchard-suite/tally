@@ -1,5 +1,11 @@
 name: Release
 
+# Every push to main may release. The landing already ran the full check and
+# signed its proof, so the release verifies that proof and builds at once,
+# through the pipeline kit (orchard-suite/pipelines). The witness runs the
+# check again beside them, from a clean checkout, and holds nothing up
+# (ORC-5004).
+
 on:
   push:
     branches: [main]
@@ -10,50 +16,25 @@ on:
 
 permissions:
   contents: write
-
-concurrency:
-  group: release
-  cancel-in-progress: false
+  packages: write
+  # The build signs keyless; a called workflow gets no more than this.
+  id-token: write
 
 jobs:
-  test:
+  witness:
     if: ${{ !contains(github.event.head_commit.message, '[skip ci]') }}
     permissions:
       contents: read
     uses: ./.github/workflows/test.yml
 
   version:
-    needs: test
-    runs-on: ubuntu-latest
-    outputs:
-      released: ${{ steps.release.outputs.released }}
-      tag: ${{ steps.release.outputs.tag }}
-      version: ${{ steps.release.outputs.version }}
-    steps:
-      # The branch tip, not the pushed commit: a run queued behind another
-      # release must see that release's version commit and tags.
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.ref_name }}
-          fetch-depth: 0
-      # Verify first: the commit must carry the landing proof that
-      # release-damnit land signed after the check passed.
-      - id: release
-        uses: dsswift/release-damnit@v1.11.0
-        with:
-          verify: 'true'
-          allowed-signers: ${{ vars.RELEASE_DAMNIT_ALLOWED_SIGNERS }}
-          since-last-release: 'true'
-          publish: 'true'
+    uses: orchard-suite/pipelines/.github/workflows/version.yml@v2
+    with:
+      allowed-signers: ${{ vars.RELEASE_DAMNIT_ALLOWED_SIGNERS }}
 
   build:
     needs: version
-    if: needs.version.outputs.released == 'true'
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
+    if: needs.version.outputs.tag != ''
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
-    secrets: inherit
