@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.2](https://github.com/orchard-suite/tally/compare/v1.7.1...v1.7.2) (2026-11-30)
+
+### Bug Fixes
+
+* **tally:** let the claude cli exit after a usage read ([b91083d](https://github.com/orchard-suite/tally/commit/b91083dc8d2e19d097d59a23572c07dacfb2cfd0))
+
 ## [1.7.1](https://github.com/orchard-suite/tally/compare/v1.7.0...v1.7.1) (2026-11-30)
 
 ### Bug Fixes
