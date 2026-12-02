@@ -28,3 +28,125 @@ provides:
 consumes:
 - github/orchard-suite/orrery/catalog
 - github/prometheus/prometheus/query
+# What tally lets people and agents do: product areas, and in each the
+# features, every one a named group of surfaces (Orchard decision 1011).
+# Pages are the board's views, api the routes on both ports, jobs the
+# collectors by name, and events the names the board sends. The health
+# check, the telemetry relay, the static files, and the install files are
+# plumbing.
+areas:
+- id: statement
+  title: Statement
+- id: agent-work
+  title: Agent work
+- id: subscriptions
+  title: AI subscriptions
+features:
+- id: statement
+  title: Monthly statement
+  area: statement
+  status: released
+  surfaces:
+    pages: ["/#estate"]
+    api: ["GET /v1/costs"]
+    events: [board.open]
+- id: collectors
+  title: Collectors
+  area: statement
+  status: released
+  surfaces:
+    commands: [tally serve]
+- id: cloud-cost
+  title: Cloud cost
+  area: statement
+  status: released
+  surfaces:
+    jobs: [azure, billed]
+- id: power-cost
+  title: Power cost by namespace
+  area: statement
+  status: released
+  surfaces:
+    jobs: [power]
+- id: ci-cost
+  title: CI cost
+  area: statement
+  status: released
+  surfaces:
+    jobs: [actions, runners]
+- id: rightsizing
+  title: Right-sizing and capacity
+  area: statement
+  status: released
+  surfaces:
+    jobs: [kubernetes, machines, advisor]
+    events: [rightsizing.copy]
+- id: ai-spend
+  title: AI spend, billed, measured, and seen
+  area: statement
+  status: released
+  surfaces:
+    api: ["GET /v1/gateway/keys"]
+    jobs: [ai, gateway]
+- id: catalog-cost
+  title: Cost on the catalog
+  area: statement
+  status: released
+  surfaces:
+    jobs: [catalog]
+- id: agent-report
+  title: Agent work report
+  area: agent-work
+  status: released
+  surfaces:
+    pages: ["/#agents"]
+    api: ["GET /v1/agents", "GET /v1/agents/days"]
+- id: shipper
+  title: Usage shipper
+  area: agent-work
+  status: released
+  surfaces:
+    api: ["POST /v1/usage", "DELETE /v1/usage"]
+    commands: [tally ship, tally ship once, tally ship reset]
+    jobs: [agents]
+- id: orchestration
+  title: Keeping agents busy
+  area: agent-work
+  status: released
+  surfaces:
+    api: ["GET /v1/agents/orchestration"]
+- id: run-spend
+  title: Spend by run, item, and program
+  area: agent-work
+  status: released
+  surfaces:
+    api: ["GET /v1/agents/spend", "GET /v1/runs/{run}"]
+    commands: [tally ship cost]
+    jobs: [vantage]
+- id: fleet
+  title: Managed fleet enrollment
+  area: agent-work
+  status: released
+  surfaces:
+    jobs: [intune]
+- id: plugin-use
+  title: Plugin and skill use
+  area: agent-work
+  status: released
+  surfaces:
+    api: ["GET /v1/agents/uses"]
+    jobs: [uses]
+- id: limits
+  title: Subscription limits and rotation
+  area: subscriptions
+  status: released
+  surfaces:
+    api: ["GET /v1/pools"]
+    commands: [tally check, tally login, tally logout]
+    jobs: [subscriptions]
+- id: headroom
+  title: Machine headroom
+  area: subscriptions
+  status: released
+  surfaces:
+    api: ["GET /v1/machine/headroom"]
