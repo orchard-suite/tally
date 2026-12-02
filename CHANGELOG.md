@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.8.2](https://github.com/orchard-suite/tally/compare/v1.8.1...v1.8.2) (2026-12-02)
+
+### Bug Fixes
+
+* **tally:** read a pinned account before judging it ([a06cf42](https://github.com/orchard-suite/tally/commit/a06cf4297839bc30b7efdf91c4d71c85f929d069))
+
 ## [1.8.1](https://github.com/orchard-suite/tally/compare/v1.8.0...v1.8.1) (2026-12-02)
 
 ### Bug Fixes
