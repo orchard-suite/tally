@@ -299,16 +299,20 @@ func TestRotateHandsOnTheActiveAccountWhenItChanges(t *testing.T) {
 	}
 
 	fake.pin("a@example.org")
-	if !r.pinChanged(ctx) {
-		t.Fatal("a new pin went unseen")
+	if pinned, changed := r.pinChanged(ctx); !changed || pinned != "a@example.org" {
+		t.Fatalf("a new pin went unseen: %q", pinned)
 	}
 	report = r.rotate(ctx, []Reading{reading("a@example.org", 10, 10, 100, 100), reading("b@example.org", 0, 0, 0, 100)})
-	if got := fake.active(t); got.Account != "a@example.org" || report.Pinned != "a@example.org" || r.pinChanged(ctx) {
+	_, again := r.pinChanged(ctx)
+	if got := fake.active(t); got.Account != "a@example.org" || report.Pinned != "a@example.org" || again {
 		t.Fatalf("after a was picked by hand: %+v, report pinned %q", got, report.Pinned)
 	}
 	r.rotate(ctx, []Reading{reading("a@example.org", 97, 10, 100, 100), reading("b@example.org", 0, 0, 0, 100)})
 	if got := fake.active(t); got.Account != "b@example.org" || fake.maps["claude-pin"].Data["account"] != "" || fake.pinWrites != 1 {
 		t.Fatalf("after the pinned a hit its limit: %+v, pin %q", got, fake.maps["claude-pin"].Data["account"])
+	}
+	if why := fake.maps["claude-pin"].Data["released"]; why != "a@example.org: it hit a limit" {
+		t.Fatalf("the released pin's reason: %q", why)
 	}
 
 	os.Remove(file)

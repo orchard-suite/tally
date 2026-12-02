@@ -326,3 +326,23 @@ func TestClaudeUsageTidiesACLIItHadToKill(t *testing.T) {
 		t.Fatalf("the read left %v", left)
 	}
 }
+
+func TestAPinnedAccountSignedInSinceTheRoundIsReadBeforeThePick(t *testing.T) {
+	last := []Reading{reading("a@example.org", 10, 20, 10, 100), reading("b@example.org", 10, 20, 10, 100)}
+	got := pick(order, last, 95, "Fable", "a@example.org", "c@example.org")
+	if got.Released == "" {
+		t.Fatalf("a pin on an account the round never read: %+v; want it released", got)
+	}
+	fresh := withReading(last, reading("C@example.org", 10, 20, 10, 100))
+	got = pick(order, fresh, 95, "Fable", "a@example.org", "c@example.org")
+	if got.Account != "c@example.org" || got.Released != "" {
+		t.Fatalf("a pin on an account read since the round: %+v; want it held", got)
+	}
+	if len(last) != 2 {
+		t.Fatalf("withReading changed the round's readings: %d", len(last))
+	}
+	again := withReading(fresh, reading("c@example.org", 96, 20, 10, 100))
+	if len(again) != 3 || again[2].Limits[0].Percent != 96 {
+		t.Fatalf("withReading did not replace the account's reading: %+v", again)
+	}
+}

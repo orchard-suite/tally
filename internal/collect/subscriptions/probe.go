@@ -94,8 +94,9 @@ func serve(ctx context.Context, root string, done func(ok bool)) error {
 		}
 		cancel()
 	}
-	// A pin set by hand takes effect within pinCheck, on the last round's
-	// readings, rather than waiting for the next round.
+	// A pin set by hand takes effect within pinCheck, rather than waiting
+	// for the next round: on the last round's readings, with the pinned
+	// account read again, since it may have been signed in since.
 	pinTick := time.NewTicker(pinCheck)
 	defer pinTick.Stop()
 	var readings []Reading
@@ -118,7 +119,8 @@ func serve(ctx context.Context, root string, done func(ok bool)) error {
 			}
 			next = time.After(every)
 		case <-pinTick.C:
-			if readings != nil && rot.pinChanged(ctx) {
+			if pinned, changed := rot.pinChanged(ctx); readings != nil && changed {
+				readings = readPinned(ctx, root, readings, pinned)
 				handOn(ctx, endpoint, readings, rot)
 			}
 		}
@@ -250,19 +252,60 @@ const (
 	releasedKey = "released"
 )
 
-// pinChanged is true when the pin differs from the one the last pick saw.
-func (r *rotator) pinChanged(ctx context.Context) bool {
+// pinChanged gives the pin and whether it differs from the one the last
+// pick saw.
+func (r *rotator) pinChanged(ctx context.Context) (string, bool) {
 	if r.kube == nil {
-		return false
+		return "", false
 	}
 	ctx, cancel := context.WithTimeout(ctx, handOnTimeout)
 	defer cancel()
 	pinned, err := r.kube.configMapValue(ctx, r.pin, pinKey)
 	if err != nil {
 		slog.Warn("build account picked by hand unreadable", "configmap", r.pin, "error", err.Error())
-		return false
+		return "", false
 	}
-	return strings.TrimSpace(pinned) != r.pinned
+	pinned = strings.TrimSpace(pinned)
+	return pinned, pinned != r.pinned
+}
+
+// readPinned reads the pinned Claude account again, when tally is signed in
+// to it, and puts the reading in place of the last round's.
+func readPinned(ctx context.Context, root string, readings []Reading, pinned string) []Reading {
+	if pinned == "" {
+		return readings
+	}
+	a, err := account(root, "claude", pinned)
+	if err != nil {
+		return readings
+	}
+	if info, err := os.Stat(a.Home); err != nil || !info.IsDir() {
+		return readings
+	}
+	r := a.read(ctx)
+	if r.Err != nil {
+		slog.Warn("pinned account read failed", "provider", a.Provider, "account", a.Email, "reason", reason(r.Err), "error", r.Err.Error())
+	} else {
+		slog.Info("pinned account read", "provider", a.Provider, "account", a.Email, "limits", len(r.Limits))
+	}
+	return withReading(readings, r)
+}
+
+// withReading puts r in place of the reading of the same account, or adds
+// it, leaving the readings it was given alone.
+func withReading(readings []Reading, r Reading) []Reading {
+	out := make([]Reading, 0, len(readings)+1)
+	added := false
+	for _, old := range readings {
+		if old.Account.Provider == r.Account.Provider && strings.EqualFold(old.Account.Email, r.Account.Email) {
+			old, added = r, true
+		}
+		out = append(out, old)
+	}
+	if !added {
+		out = append(out, r)
+	}
+	return out
 }
 
 // readAll reads every account back to back and logs one line for each.
