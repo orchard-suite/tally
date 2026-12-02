@@ -110,19 +110,19 @@ func TestAReserveAccountRunsOnlyWhenNoLargerOneCan(t *testing.T) {
 func TestAPinHoldsUntilItsAccountHitsALimit(t *testing.T) {
 	plenty := []Reading{reading("a@example.org", 10, 20, 10, 100), reading("b@example.org", 10, 20, 100, 100)}
 	got := pick(order, plenty, 95, "Fable", "a@example.org", "b@example.org")
-	if got.Account != "b@example.org" || got.Pinned != "b@example.org" || got.Unpin {
+	if got.Account != "b@example.org" || got.Pinned != "b@example.org" || got.Released != "" {
 		t.Fatalf("a usable pinned account: %+v; want it picked, though a has more Fable", got)
 	}
 
 	spent := []Reading{reading("a@example.org", 10, 20, 10, 100), reading("b@example.org", 96, 20, 100, 100)}
 	got = pick(order, spent, 95, "Fable", "b@example.org", "b@example.org")
-	if got.Account != "a@example.org" || got.Pinned != "" || !got.Unpin {
+	if got.Account != "a@example.org" || got.Pinned != "" || got.Released != "it hit a limit" {
 		t.Fatalf("a pinned account at its 5-hour limit: %+v; want the pin released and the automatic pick", got)
 	}
 
 	failed := []Reading{reading("a@example.org", 10, 20, 10, 100), {Account: Account{Provider: "claude", Email: "b@example.org"}, Err: errors.New("timed out")}}
 	got = pick(order, failed, 95, "Fable", "b@example.org", "b@example.org")
-	if got.Account != "b@example.org" || got.Unpin {
+	if got.Account != "b@example.org" || got.Released != "" {
 		t.Fatalf("a pinned account whose read failed: %+v; want it kept", got)
 	}
 
@@ -131,13 +131,26 @@ func TestAPinHoldsUntilItsAccountHitsALimit(t *testing.T) {
 	}
 	blind := []Reading{signedOut("a@example.org"), signedOut("b@example.org"), signedOut("c@example.org")}
 	got = pick(order, blind, 95, "Fable", "a@example.org", "c@example.org")
-	if got.Account != "c@example.org" || got.Pinned != "c@example.org" || got.Unpin {
+	if got.Account != "c@example.org" || got.Pinned != "c@example.org" || got.Released != "" {
 		t.Fatalf("a pin with no account read: %+v; want it kept", got)
 	}
 
 	got = pick(order, plenty, 95, "Fable", "a@example.org", "z@example.org")
-	if got.Account != "a@example.org" || !got.Unpin {
+	if got.Account != "a@example.org" || got.Released != "it is not in the rotation" {
 		t.Fatalf("a pin on an account not in the rotation: %+v; want it released", got)
+	}
+
+	// An account in the rotation that tally has never signed in is released
+	// as unreadable, never as spent.
+	unsigned := []Reading{reading("a@example.org", 10, 20, 10, 100), reading("b@example.org", 10, 20, 10, 100)}
+	got = pick(order, unsigned, 95, "Fable", "a@example.org", "c@example.org")
+	if got.Account != "a@example.org" || got.Released != "tally has no sign-in for it, so it cannot read its limits" {
+		t.Fatalf("a pin on an account tally has no sign-in for: %+v; want it released as unreadable", got)
+	}
+	unsigned = append(unsigned, signedOut("c@example.org"))
+	got = pick(order, unsigned, 95, "Fable", "a@example.org", "c@example.org")
+	if got.Released != "tally's sign-in for it is signed out, so it cannot read its limits" {
+		t.Fatalf("a pin on a signed-out account: %+v; want it released as signed out", got)
 	}
 }
 

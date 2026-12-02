@@ -217,12 +217,12 @@ func (r *rotator) rotate(ctx context.Context, readings []Reading) *rotationRepor
 	}
 	ch := pick(order, readings, r.bar, r.prefer, prev.Account, pinned)
 	r.pinned = pinned
-	if ch.Unpin {
-		if err := r.kube.putConfigMap(ctx, r.pin, pinKey, ""); err != nil {
+	if ch.Released != "" {
+		if err := r.kube.putConfigMap(ctx, r.pin, map[string]string{pinKey: "", releasedKey: pinned + ": " + ch.Released}); err != nil {
 			slog.Error("build account picked by hand not released", "configmap", r.pin, "error", err.Error())
 		} else {
 			r.pinned = ""
-			slog.Info("build account picked by hand released; the pick is automatic", "account", pinned)
+			slog.Info("build account picked by hand released; the pick is automatic", "account", pinned, "why", ch.Released)
 		}
 	}
 	report := newRotationReport(order, r.prefer, ch)
@@ -243,8 +243,12 @@ func (r *rotator) rotate(ctx context.Context, readings []Reading) *rotationRepor
 	return report
 }
 
-// pinKey is the config map key that names the account picked by hand.
-const pinKey = "account"
+// pinKey is the config map key that names the account picked by hand, and
+// releasedKey the one that says which pin tally last let go of, and why.
+const (
+	pinKey      = "account"
+	releasedKey = "released"
+)
 
 // pinChanged is true when the pin differs from the one the last pick saw.
 func (r *rotator) pinChanged(ctx context.Context) bool {

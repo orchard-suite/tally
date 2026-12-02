@@ -6,7 +6,9 @@
 # a computer signed in to Azure and, for pin and unpin, to the cluster tally
 # runs in.
 #
-#   claude-rotation add EMAIL       mint a token for the account and add it last
+#   claude-rotation add EMAIL       mint a token for the account, add it last,
+#                                   and sign tally in to read its limits
+#   claude-rotation login EMAIL     sign tally in to read the account's limits
 #   claude-rotation order EMAIL...  the order that breaks ties
 #   claude-rotation remove EMAIL    take the account out
 #   claude-rotation pin EMAIL       use this account until it hits a limit
@@ -68,10 +70,18 @@ save() {
 		--description "Claude build accounts in rotation order, with their tokens; read by tally" -o none
 }
 
-# set_pin writes the account tally must use, or none. tally reads it within
-# seconds and empties it itself when that account hits a limit.
+# set_pin writes the account tally must use, or none, and clears why tally
+# let go of the last one. tally reads it within seconds and empties it itself
+# when it cannot use that account, saying why under released.
 set_pin() {
-	kubectl "${kube[@]}" patch configmap "$pin_map" --type merge -p "$(jq -cn --arg a "$1" '{data: {account: $a}}')" >/dev/null
+	kubectl "${kube[@]}" patch configmap "$pin_map" --type merge -p "$(jq -cn --arg a "$1" '{data: {account: $a, released: null}}')" >/dev/null
+}
+
+# login signs tally in to the account, so it can read the account's limits:
+# a rotation token cannot. It runs Claude Code's own sign-in inside tally.
+login() {
+	echo "Claude Code prints a link to sign in. Open it, sign in as $1, and paste the code back here."
+	kubectl "${kube[@]}" exec -it deploy/tally -- tally login claude "$1"
 }
 
 active_account() {
@@ -84,15 +94,14 @@ pin_value() {
 
 # reach waits until Key Vault hands every consumer the account: tally reads
 # the pin within seconds, and the cluster pushes its pick within a minute.
-# It fails when tally lets go of the pin instead, because the account has no
-# room left.
+# It fails when tally lets go of the pin instead, and says tally's reason.
 reach() {
 	local deadline=$((SECONDS + 180))
 	echo "Waiting for Key Vault to hand out $1..."
 	while ((SECONDS < deadline)); do
 		[[ $(active_account | tr '[:upper:]' '[:lower:]') == $(tr '[:upper:]' '[:lower:]' <<<"$1") ]] && return 0
 		if [[ -z $(pin_value) ]]; then
-			echo "tally let go of the pin: $1 has hit a limit" >&2
+			echo "tally let go of the pin: $(kubectl "${kube[@]}" get configmap "$pin_map" -o jsonpath='{.data.released}')" >&2
 			return 1
 		fi
 		sleep 5
@@ -133,7 +142,12 @@ add)
 	rotation=$(current)
 	jq --arg a "$email" --arg t "$token" '[.[] | select(.account | ascii_downcase != ($a | ascii_downcase))] + [{account: $a, token: $t}]' <<<"$rotation" | save
 	unset token
+	login "$email"
 	list
+	;;
+login)
+	email=${2:?usage: claude-rotation login EMAIL}
+	login "$email"
 	;;
 order)
 	shift
@@ -172,7 +186,7 @@ list)
 	list
 	;;
 *)
-	sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
 	exit 2
 	;;
 esac

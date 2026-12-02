@@ -64,9 +64,9 @@ type choice struct {
 	// Pinned is the account picked by hand that the pick honored; empty
 	// when the pick is automatic.
 	Pinned string
-	// Unpin is true when the account picked by hand can no longer be used,
-	// so the pick is automatic again.
-	Unpin bool
+	// Released says why the account picked by hand was let go, so the pick
+	// is automatic again; empty when the pin holds or there is none.
+	Released string
 }
 
 // standing is where one build account stands in the rotation.
@@ -319,7 +319,7 @@ func pick(order []rotationAccount, readings []Reading, bar float64, prefer, curr
 	if pinHolds {
 		ch.Pinned = ch.Account
 	} else if pinned != "" {
-		ch.Unpin = true
+		ch.Released = whyReleased(order, byAccount, pinned)
 	}
 
 	rank := 1
@@ -340,4 +340,25 @@ func pick(order []rotationAccount, readings []Reading, bar float64, prefer, curr
 	}
 	slices.SortStableFunc(ch.Standings, func(a, b standing) int { return a.Rank - b.Rank })
 	return ch
+}
+
+// whyReleased says why a pin that does not hold was let go: tally never
+// lets go of an account it cannot read without saying so, since a person
+// would otherwise take it for a limit.
+func whyReleased(order []rotationAccount, byAccount map[string]Reading, pinned string) string {
+	if !slices.ContainsFunc(order, func(a rotationAccount) bool { return strings.EqualFold(a.Account, pinned) }) {
+		return "it is not in the rotation"
+	}
+	r, ok := byAccount[strings.ToLower(pinned)]
+	switch {
+	case !ok:
+		return "tally has no sign-in for it, so it cannot read its limits"
+	case r.Err != nil && reason(r.Err) == reasonSignedOut:
+		return "tally's sign-in for it is signed out, so it cannot read its limits"
+	case r.Err != nil && reason(r.Err) == reasonWrongAccount:
+		return "tally's sign-in for it is another account, so it cannot read its limits"
+	case len(r.Limits) == 0:
+		return "its read reports no limits"
+	}
+	return "it hit a limit"
 }

@@ -173,12 +173,12 @@ func (k *kube) configMapValue(ctx context.Context, name, key string) (string, er
 	return m.Data[key], nil
 }
 
-// putConfigMap creates the config map with one key, or replaces it.
-func (k *kube) putConfigMap(ctx context.Context, name, key, value string) error {
+// putConfigMap creates the config map with this data, or replaces it.
+func (k *kube) putConfigMap(ctx context.Context, name string, data map[string]string) error {
 	obj := configMapObject{
 		APIVersion: "v1", Kind: "ConfigMap",
 		Metadata: map[string]any{"name": name, "namespace": k.namespace, "labels": map[string]string{"app.kubernetes.io/managed-by": "usage-probe"}},
-		Data:     map[string]string{key: value},
+		Data:     data,
 	}
 	code, raw, err := k.do(ctx, http.MethodPut, k.configMapPath(name), obj)
 	if err != nil {
@@ -207,7 +207,7 @@ func (k *kube) ensureConfigMap(ctx context.Context, name, key string) error {
 	case http.StatusOK:
 		return nil
 	case http.StatusNotFound:
-		return k.putConfigMap(ctx, name, key, "")
+		return k.putConfigMap(ctx, name, map[string]string{key: ""})
 	}
 	return fmt.Errorf("get config map %s: HTTP %d: %s", name, code, bytes.TrimSpace(raw))
 }
