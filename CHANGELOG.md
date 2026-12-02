@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.8.0](https://github.com/orchard-suite/tally/compare/v1.7.2...v1.8.0) (2026-12-02)
+
+### Features
+
+* **tally:** declare product areas and features ([1acb2d2](https://github.com/orchard-suite/tally/commit/1acb2d2102d4384a930a59efa8073f81137e0f3f))
+
 ## [1.7.2](https://github.com/orchard-suite/tally/compare/v1.7.1...v1.7.2) (2026-11-30)
 
 ### Bug Fixes
