@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.8.1](https://github.com/orchard-suite/tally/compare/v1.8.0...v1.8.1) (2026-12-02)
+
+### Bug Fixes
+
+* **tally:** say why a build account pin is let go ([e6b6c22](https://github.com/orchard-suite/tally/commit/e6b6c22b939dfd42f0b63588a4627ae5545d8d4a))
+
 ## [1.8.0](https://github.com/orchard-suite/tally/compare/v1.7.2...v1.8.0) (2026-12-02)
 
 ### Features
