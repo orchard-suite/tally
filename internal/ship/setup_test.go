@@ -21,7 +21,7 @@ const sessionStart = `{"type":"attachment","timestamp":"2026-11-04T09:00:10Z","a
 {"type":"attachment","timestamp":"2026-11-04T09:00:11Z","attachment":{"type":"skill_listing","content":"- report: Write the report.\n  More words.\n- journal:settle: Close out a conversation."}}
 {"type":"attachment","timestamp":"2026-11-04T09:00:11Z","attachment":{"type":"instructions","files":[{"path":"/home/user/AGENTS.md","type":"User","content":"Be brief."}]}}
 {"type":"attachment","timestamp":"2026-11-04T09:00:11Z","attachment":{"type":"date","date":"2026-11-04"}}
-{"type":"api-request-shape","timestamp":"2026-11-04T09:01:02Z","version":"2.1.330","shape":{"system":[{"type":"text","text":"You are an agent in /home/user/src/demo."}],"tools":[{"name":"Read","description":"Read a file."},{"name":"mcp__house__due","description":"What is due."}]}}
+{"type":"api-request-shape","timestamp":"2026-11-04T09:01:02Z","version":"2.1.330","shape":{"system":[{"type":"text","text":"You are an agent in /home/user/src/demo."}],"tools":[{"name":"Read","description":"Read a file."},{"name":"mcp__house__due","description":"What is due."},{"name":"mcp__house__add","description":"Add a record."}]}}
 {"type":"attachment","timestamp":"2026-11-04T09:05:00Z","attachment":{"type":"skill_listing","content":"- later: A skill added mid-session."}}
 {"type":"api-request-shape","timestamp":"2026-11-04T09:05:01Z","version":"2.1.330","shape":{"system":[],"tools":[]}}
 `
@@ -41,7 +41,7 @@ func TestASessionsSetupIsWhatItLoadedBeforeItsFirstRequest(t *testing.T) {
 		got[p.Kind+" "+p.Name] = p
 	}
 	for _, want := range []string{"hook SessionStart: bin/today", "server house", "skill report", "skill journal:settle",
-		"instructions /home/user/AGENTS.md", "harness claude-code", "system system", "tool Read", "tool mcp__house__due"} {
+		"instructions /home/user/AGENTS.md", "harness claude-code", "system system", "tool Read", "tool mcp__house"} {
 		if _, ok := got[want]; !ok {
 			t.Errorf("no part %q in %v", want, got)
 		}
@@ -51,6 +51,9 @@ func TestASessionsSetupIsWhatItLoadedBeforeItsFirstRequest(t *testing.T) {
 	}
 	if h := got["hook SessionStart: bin/today"]; h.Tokens != tokens("Today is a day.")+tokens("And again.") {
 		t.Errorf("a hook that ran twice wrote twice: %+v", h)
+	}
+	if got["tool mcp__house"].Tokens <= tokens(`{"name":"mcp__house__due","description":"What is due."}`) {
+		t.Errorf("a tool server's tools are one part: %+v", got["tool mcp__house"])
 	}
 	if got["system system"].Digest != "" || got["harness claude-code"].Digest != sum("2.1.330") {
 		t.Errorf("the system text is known by its size, the harness by its version: %+v %+v", got["system system"], got["harness claude-code"])
@@ -65,6 +68,36 @@ func TestASessionsSetupIsWhatItLoadedBeforeItsFirstRequest(t *testing.T) {
 	again.Parts[0], again.Parts[1] = again.Parts[1], again.Parts[0]
 	if again.Digest() != x.Digest() {
 		t.Error("the setup's digest does not hang on the parts' order")
+	}
+}
+
+func TestASessionsSetupEndsAtItsFirstAnswerWithoutAShape(t *testing.T) {
+	// Claude Code does not always write a request's shape: the first
+	// answer ends the setup, and the instructions reloaded after a
+	// compaction are the session's work.
+	lines := `{"type":"attachment","timestamp":"2026-11-04T09:00:10Z","attachment":{"type":"instructions","files":[{"path":"/home/user/AGENTS.md","content":"Be brief."}]}}
+{"type":"user","uuid":"u1","timestamp":"2026-11-04T09:00:11Z","message":{"role":"user","content":"Build the thing"}}
+{"type":"assistant","uuid":"a1","timestamp":"2026-11-04T09:00:40Z","version":"2.1.330","message":{"id":"m1","role":"assistant","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":3,"output_tokens":5}}}
+{"type":"attachment","timestamp":"2026-11-04T10:00:10Z","attachment":{"type":"instructions","files":[{"path":"/home/user/AGENTS.md","content":"Be brief."}]}}
+{"type":"api-request-shape","timestamp":"2026-11-04T10:00:11Z","version":"2.1.330","shape":{"system":[{"type":"text","text":"A long system."}],"tools":[{"name":"Read"}]}}
+`
+	c := NewConv()
+	var info Info
+	if _, err := Read(strings.NewReader(lines), c, &info, func(uint64) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	x := c.Setup
+	if x == nil || !x.Done || x.Minute != minute("2026-11-04T09:00:00Z").Unix() || len(x.Parts) != 2 {
+		t.Fatalf("setup %+v", x)
+	}
+	if p := x.Parts[0]; p.Kind != agents.PartInstructions || p.Tokens != tokens("Be brief.") {
+		t.Errorf("instructions %+v, loaded once", p)
+	}
+	if p := x.Parts[1]; p.Kind != agents.PartHarness || p.Digest != sum("2.1.330") {
+		t.Errorf("harness %+v, from the answer's version", p)
+	}
+	if c.Buckets == nil || len(c.Buckets) != 1 {
+		t.Errorf("the answer is still counted: %v", c.Buckets)
 	}
 }
 

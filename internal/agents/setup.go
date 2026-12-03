@@ -3,7 +3,9 @@ package agents
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
 	"time"
 )
 
@@ -100,6 +102,12 @@ type Change struct {
 	// Tokens is what the part takes now; Delta how much that moved.
 	Tokens int64 `json:"tokens"`
 	Delta  int64 `json:"delta"`
+	// Share is Delta as a share of everything a session loaded, the
+	// larger of before and after the change.
+	Share float64 `json:"share"`
+	// Notable is a change of at least NotableShare: one that can move what
+	// every request carries enough to show in the score.
+	Notable bool `json:"notable"`
 }
 
 // Changes.
@@ -109,14 +117,42 @@ const (
 	Gone    = "gone"
 )
 
-// GoneAfter is how many later sessions on a machine must lack a part before
-// it has gone: one session in a repository with its own tools is not enough.
-const GoneAfter = 5
+// GoneFor is how long a machine must work without a part before it has
+// gone: sessions of several kinds (an editor's, a script's, another
+// repository's) interleave, and each loads its own.
+const GoneFor = 72 * time.Hour
+
+// NotableShare is the smallest share of a session's setup a notable
+// change moves.
+const NotableShare = 0.01
+
+// sized are the kinds known by size as well as by digest: the system text
+// names the day and the folder, and a hook's words change each run, so
+// their size is what a change of theirs can be told by.
+var sized = map[string]bool{PartSystem: true, PartHook: true}
+
+// version is what a part is, for telling a change: its digest, and for a
+// sized kind the band its size falls in, each band a tenth wider than the
+// one below.
+func version(p SetupPart) string {
+	if !sized[p.Kind] {
+		return p.Digest
+	}
+	band := 0
+	if p.Tokens > 0 {
+		band = int(math.Round(math.Log(float64(p.Tokens)) / math.Log(1.1)))
+	}
+	return p.Digest + "~" + strconv.Itoa(band)
+}
 
 // Changes are the changes in sessions, machine by machine and in time
-// order. A machine's first session is its baseline and changes nothing. A
-// part changed when its digest did, or its size moved by at least 50 tokens
-// and 5%.
+// order. A machine's first session is its baseline. A part is added when a
+// session loads it for the first time, or again after it had gone; changed
+// when a session loads a version of it the machine never loaded before, so
+// sessions that switch between known versions change nothing; and gone
+// (a tool, skill, hook, or tool server) once the machine worked GoneFor
+// without it, at the first session that lacked it. A part whose version
+// the machine already loaded under another name is not added.
 func Changes(sessions []SessionSetup) []Change {
 	byMachine := map[string][]SessionSetup{}
 	for _, s := range sessions {
@@ -124,43 +160,74 @@ func Changes(sessions []SessionSetup) []Change {
 	}
 	type key struct{ kind, name string }
 	type held struct {
-		part    SetupPart
-		missing int
-		since   time.Time
+		part     SetupPart
+		versions map[string]bool
+		last     time.Time
+		// lacked is the first session after last that did not load it, and
+		// lackedTotal what that session loaded.
+		lacked      time.Time
+		lackedTotal int64
+		gone        bool
 	}
 	var out []Change
 	for machine, ss := range byMachine {
 		sort.SliceStable(ss, func(a, b int) bool { return ss[a].Minute.Before(ss[b].Minute) })
 		state := map[key]*held{}
+		// seen is every kind and version the machine loaded, under any
+		// name: a new worktree's copy of a known file is not new.
+		seen := map[string]bool{}
 		for i, s := range ss {
+			var total int64
+			for _, p := range s.Parts {
+				total += p.Tokens
+			}
+			note := func(c Change, of int64) {
+				// The share is of the larger setup, before or after.
+				of = max(of, of-c.Delta)
+				if of > 0 {
+					c.Share = float64(c.Delta) / float64(of)
+				}
+				c.Notable = math.Abs(c.Share) >= NotableShare
+				out = append(out, c)
+			}
 			here := map[key]bool{}
+			kinds := map[string]bool{}
 			for _, p := range s.Parts {
 				k := key{p.Kind, p.Name}
 				here[k] = true
+				kinds[p.Kind] = true
+				v := version(p)
+				known := seen[p.Kind+"\x00"+v]
+				seen[p.Kind+"\x00"+v] = true
 				h := state[k]
 				switch {
 				case h == nil:
-					state[k] = &held{part: p}
-					if i > 0 {
-						out = append(out, Change{Time: s.Minute, Machine: machine, Kind: p.Kind, Name: p.Name, Change: Added, Tokens: p.Tokens, Delta: p.Tokens})
+					state[k] = &held{part: p, versions: map[string]bool{v: true}, last: s.Minute}
+					if i > 0 && !known {
+						note(Change{Time: s.Minute, Machine: machine, Kind: p.Kind, Name: p.Name, Change: Added, Tokens: p.Tokens, Delta: p.Tokens}, total)
 					}
-				case h.part.Digest != p.Digest || moved(h.part.Tokens, p.Tokens):
-					out = append(out, Change{Time: s.Minute, Machine: machine, Kind: p.Kind, Name: p.Name, Change: Changed, Tokens: p.Tokens, Delta: p.Tokens - h.part.Tokens})
-					h.part, h.missing = p, 0
-				default:
-					h.missing = 0
+					continue
+				case h.gone:
+					note(Change{Time: s.Minute, Machine: machine, Kind: p.Kind, Name: p.Name, Change: Added, Tokens: p.Tokens, Delta: p.Tokens}, total)
+					h.gone = false
+				case !h.versions[v]:
+					note(Change{Time: s.Minute, Machine: machine, Kind: p.Kind, Name: p.Name, Change: Changed, Tokens: p.Tokens, Delta: p.Tokens - h.part.Tokens}, total)
 				}
+				h.versions[v] = true
+				h.part, h.last, h.lacked = p, s.Minute, time.Time{}
 			}
 			for k, h := range state {
-				if here[k] || !gone[k.kind] {
+				// A session that loaded nothing of a kind says nothing about
+				// it: one with no request shape has no tools to lack.
+				if here[k] || h.gone || !gone[k.kind] || !kinds[k.kind] {
 					continue
 				}
-				if h.missing == 0 {
-					h.since = s.Minute
+				if h.lacked.IsZero() {
+					h.lacked, h.lackedTotal = s.Minute, total
 				}
-				if h.missing++; h.missing == GoneAfter {
-					out = append(out, Change{Time: h.since, Machine: machine, Kind: k.kind, Name: k.name, Change: Gone, Delta: -h.part.Tokens})
-					delete(state, k)
+				if s.Minute.Sub(h.last) >= GoneFor {
+					note(Change{Time: h.lacked, Machine: machine, Kind: k.kind, Name: k.name, Change: Gone, Delta: -h.part.Tokens}, h.lackedTotal)
+					h.gone = true
 				}
 			}
 		}
@@ -175,14 +242,6 @@ func Changes(sessions []SessionSetup) []Change {
 		return out[a].Kind+out[a].Name < out[b].Kind+out[b].Name
 	})
 	return out
-}
-
-func moved(was, now int64) bool {
-	d := now - was
-	if d < 0 {
-		d = -d
-	}
-	return d >= 50 && d*20 >= was
 }
 
 // Setups are every session setup the machines posted, oldest first, each

@@ -33,6 +33,7 @@ type Setup struct {
 var (
 	markAttachment = []byte(`"type":"attachment"`)
 	markShape      = []byte(`"type":"api-request-shape"`)
+	markAnswer     = []byte(`"type":"assistant"`)
 )
 
 type startEntry struct {
@@ -65,7 +66,8 @@ func started(line []byte, c *Conv) bool {
 	if c.Setup != nil && c.Setup.Done {
 		return false
 	}
-	if !bytes.Contains(line, markAttachment) && !bytes.Contains(line, markShape) {
+	answer := bytes.Contains(line, markAnswer)
+	if !answer && !bytes.Contains(line, markAttachment) && !bytes.Contains(line, markShape) {
 		return false
 	}
 	var e startEntry
@@ -76,6 +78,19 @@ func started(line []byte, c *Conv) bool {
 		c.Setup = &Setup{}
 	}
 	s := c.Setup
+	if e.Type == "assistant" {
+		// The first answer ends the setup even when no shape came before
+		// it: Claude Code does not always write one, and what comes after
+		// is the session's work, reloads after compaction too. Such a
+		// session knows its harness and nothing of its system or tools.
+		s.Parts = append(s.Parts, agents.SetupPart{Kind: agents.PartHarness, Name: "claude-code", Digest: sum(e.Version)})
+		if s.Minute == 0 && !e.Timestamp.IsZero() {
+			s.Minute = e.Timestamp.UTC().Truncate(time.Minute).Unix()
+		}
+		s.Done = true
+		s.Parts = dedupe(s.Parts)
+		return false
+	}
 	add := func(kind, name, text, digestOf string) {
 		if name == "" {
 			return
@@ -124,13 +139,32 @@ func started(line []byte, c *Conv) bool {
 		// The system text names the working folder and the day, so it is
 		// known by its size alone.
 		add(agents.PartSystem, "system", system.String(), "")
+		// A tool server's tools come and go together, so the server is one
+		// part: its tools' definitions, in name order.
+		served := map[string][]string{}
+		var servers []string
 		for _, raw := range e.Shape.Tools {
 			var t struct {
 				Name string `json:"name"`
 			}
-			if json.Unmarshal(raw, &t) == nil {
-				add(agents.PartTool, t.Name, string(raw), string(raw))
+			if json.Unmarshal(raw, &t) != nil {
+				continue
 			}
+			server, ok := toolServer(t.Name)
+			if !ok {
+				add(agents.PartTool, t.Name, string(raw), string(raw))
+				continue
+			}
+			if served[server] == nil {
+				servers = append(servers, server)
+			}
+			served[server] = append(served[server], t.Name+"\x00"+string(raw))
+		}
+		for _, server := range servers {
+			defs := served[server]
+			sort.Strings(defs)
+			all := strings.Join(defs, "\n")
+			add(agents.PartTool, server, all, all)
 		}
 		if !e.Timestamp.IsZero() {
 			s.Minute = e.Timestamp.UTC().Truncate(time.Minute).Unix()
@@ -141,6 +175,20 @@ func started(line []byte, c *Conv) bool {
 		return false
 	}
 	return true
+}
+
+// toolServer is the server an MCP tool's name says it comes from:
+// mcp__<server>__<tool>.
+func toolServer(name string) (string, bool) {
+	rest, ok := strings.CutPrefix(name, "mcp__")
+	if !ok {
+		return "", false
+	}
+	server, _, ok := strings.Cut(rest, "__")
+	if !ok || server == "" {
+		return "", false
+	}
+	return "mcp__" + server, true
 }
 
 // listing splits a skill listing into its entries: each starts "- ", and a

@@ -1023,7 +1023,7 @@ func (s *Shipper) load() error {
 
 // stateVersion counts the rules a shipper posts under. A place kept under
 // earlier rules is read again where the new ones post more.
-const stateVersion = 6
+const stateVersion = 7
 
 // installedMark is where the shipper remembers the installed plugins tally
 // last took.

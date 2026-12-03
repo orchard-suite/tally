@@ -70,10 +70,10 @@ tokens each listing takes; and each minute's turns, the lines that started
 an agent's work: prompts, from the person or the lead agent that started
 it, and notices, from a system or a program (a background task done,
 another session's message, a `claude -p` script); and each Claude Code
-session's setup, what it loaded before its first request: the harness's
-version, its system text, each tool it sent in full, each skill it listed,
-each instruction file, each hook that ran, and each tool server's
-instructions, each as a digest and a size in tokens. It sends ids, titles,
+session's setup, what it loaded before its first answer: the harness's
+version, its system text, each tool it sent in full (a tool server's tools
+as one), each skill it listed, each instruction file, each hook that ran,
+and each tool server's instructions, each as a digest and a size in tokens. It sends ids, titles,
 names, digests, and counts, never a prompt, a reply, a file, or what a tool
 was asked.
 
@@ -300,9 +300,13 @@ Context tokens are what a request reads (input, cache writes, cache
 reads); dollars count output too. The score also splits by origin (the
 lead conversation, its subagents, the conversations it delegated to) and
 by model. When it moves, the setup changes say why: each session's setup
-is compared with the machine's sessions before it, and a part is added,
-changed (its text, or its size by 50 tokens and 5%), or gone (a skill,
-hook, tool, or tool server no five later sessions loaded).
+is compared with the machine's sessions before it. A part is added when a
+session loads it for the first time, unless the machine loaded the same
+text under another name (a new worktree's copy of a file); changed when a
+session loads a version the machine never loaded (for the system text and
+hooks, a size a tenth away from any before); and gone (a tool, skill, hook,
+or tool server) once the machine worked three days without it. A change is
+notable when it moves at least 1% of what a session loads.
 
 A dashboard reads them on the API port with a view token, which sees only
 the machines it names (`VIEW_TOKENS`):
@@ -311,7 +315,7 @@ the machines it names (`VIEW_TOKENS`):
 | --- | --- |
 | `GET /v1/views/efficiency` | Each point's score, its three causes, its dollars by origin, and what the step spent by token kind |
 | `GET /v1/views/models` | Each model's dollars per active hour |
-| `GET /v1/views/changes` | Each setup change, with a line that says it |
+| `GET /v1/views/changes` | Each setup change, its share of the setup, and a line that says it; `notable=true` keeps the notable ones |
 | `GET /v1/views/drawdown` | Each subscription quota pool's used percent, naming no account |
 
 Each takes `from` and `to` (RFC 3339 or Unix milliseconds, as Grafana's

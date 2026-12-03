@@ -330,6 +330,10 @@ paths:
         - name: step
           in: query
           schema: { type: string, enum: [day, hour], default: day }
+        - name: notable
+          in: query
+          description: For changes, true keeps only the notable ones.
+          schema: { type: boolean, default: false }
       responses:
         "200":
           description: The view's rows, oldest first.
@@ -922,7 +926,7 @@ components:
         dollars: { type: number, description: The model's dollars per active hour. }
     SetupChange:
       type: object
-      required: [time, machine, kind, name, change, tokens, delta, text]
+      required: [time, machine, kind, name, change, tokens, delta, share, notable, text]
       properties:
         time: { type: string, format: date-time }
         machine: { type: string }
@@ -931,6 +935,8 @@ components:
         change: { type: string, enum: [added, changed, gone] }
         tokens: { type: integer }
         delta: { type: integer }
+        share: { type: number, description: Delta as a share of the larger setup, before or after. }
+        notable: { type: boolean, description: The change moves at least 1% of the setup. }
         text: { type: string }
     Drawn:
       type: object

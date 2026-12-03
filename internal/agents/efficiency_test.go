@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -102,28 +103,51 @@ func part(kind, name, digest string, tokens int64) SetupPart {
 
 func TestChangesNameWhatEachMachineAddedChangedAndDropped(t *testing.T) {
 	t0 := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	base := []SetupPart{part(PartSkill, "report", "a", 300), part(PartHook, "SessionStart:today", "h", 40), part(PartInstructions, "/repo/AGENTS.md", "i", 2000)}
-	session := func(machine string, n int, parts ...SetupPart) SessionSetup {
-		return SessionSetup{Machine: machine, Conversation: machine + string(rune('a'+n)), Minute: t0.Add(time.Duration(n) * time.Hour), Parts: parts}
+	hook := func(tokens int64) SetupPart { return part(PartHook, "SessionStart: bin/today", "h", tokens) }
+	editor := []SetupPart{part(PartSkill, "report", "a", 300), part(PartTool, "Bash", "plain", 900), hook(40)}
+	at := func(h int) time.Time { return t0.Add(time.Duration(h) * time.Hour) }
+	session := func(machine string, h int, parts ...SetupPart) SessionSetup {
+		return SessionSetup{Machine: machine, Conversation: fmt.Sprintf("%s-%d", machine, h), Minute: at(h), Parts: parts}
 	}
-	var ss []SessionSetup
-	// The first session is the baseline: nothing changed.
-	ss = append(ss, session("m", 0, base...))
-	// A skill grows by a few tokens with the same text: no change.
-	ss = append(ss, session("m", 1, part(PartSkill, "report", "a", 310), base[1], base[2]))
-	// A skill is rewritten and a hook added.
-	ss = append(ss, session("m", 2, part(PartSkill, "report", "b", 900), base[1], base[2], part(PartHook, "PreToolUse:guard", "g", 0)))
-	// The hook stops; the instructions are elsewhere, which is not gone.
-	for n := 3; n < 3+GoneAfter; n++ {
-		ss = append(ss, session("m", n, part(PartSkill, "report", "b", 900), part(PartHook, "PreToolUse:guard", "g", 0)))
+	ss := []SessionSetup{
+		// The baseline: nothing changed.
+		session("m", 0, editor...),
+		// A script's session loads another Bash and no skill: a new version,
+		// once.
+		session("m", 1, part(PartTool, "Bash", "sandboxed", 950), hook(41)),
+		// Back and forth between known versions changes nothing; the hook's
+		// words grow a little, inside its band.
+		session("m", 2, editor[0], editor[1], hook(42)),
+		session("m", 3, part(PartTool, "Bash", "sandboxed", 950), hook(41)),
+		// The skill is rewritten, a hook's output doubles, a tool arrives.
+		session("m", 4, part(PartSkill, "report", "b", 900), editor[1], hook(80), part(PartTool, "Artifact", "x", 9000)),
+		// The skill and Artifact are not loaded for three days of work: gone,
+		// from the first session that lacked them.
+		session("m", 30, editor[1], hook(80), part(PartSkill, "plan", "p", 100)),
+		session("m", 80, editor[1], hook(80), part(PartSkill, "plan", "p", 100)),
+		// A session with no request shape loaded no tools: it says nothing
+		// of them.
+		session("m", 85, hook(80)),
+		// The skill comes back, and a new worktree's copy of a known
+		// instruction file is no new file.
+		session("m", 90, part(PartSkill, "report", "b", 900), editor[1], hook(80), part(PartInstructions, "/a/AGENTS.md", "i", 500)),
+		session("m", 91, editor[1], hook(80), part(PartInstructions, "/b/AGENTS.md", "i", 500)),
+		// Another machine's first session is its own baseline.
+		session("w", 1, editor...),
 	}
-	// Another machine's first session is its own baseline.
-	ss = append(ss, session("w", 1, base...))
 	got := Changes(ss)
+	// Each share is of the larger setup, before or after; a notable one
+	// moves at least 1%.
 	want := []Change{
-		{Time: t0.Add(2 * time.Hour), Machine: "m", Kind: PartHook, Name: "PreToolUse:guard", Change: Added},
-		{Time: t0.Add(2 * time.Hour), Machine: "m", Kind: PartSkill, Name: "report", Change: Changed, Tokens: 900, Delta: 600},
-		{Time: t0.Add(3 * time.Hour), Machine: "m", Kind: PartHook, Name: "SessionStart:today", Change: Gone, Delta: -40},
+		{Time: at(1), Machine: "m", Kind: PartTool, Name: "Bash", Change: Changed, Tokens: 950, Delta: 50, Share: 50.0 / 991, Notable: true},
+		{Time: at(4), Machine: "m", Kind: PartHook, Name: "SessionStart: bin/today", Change: Changed, Tokens: 80, Delta: 39, Share: 39.0 / 10880},
+		{Time: at(4), Machine: "m", Kind: PartSkill, Name: "report", Change: Changed, Tokens: 900, Delta: 600, Share: 600.0 / 10880, Notable: true},
+		{Time: at(4), Machine: "m", Kind: PartTool, Name: "Artifact", Change: Added, Tokens: 9000, Delta: 9000, Share: 9000.0 / 10880, Notable: true},
+		{Time: at(30), Machine: "m", Kind: PartSkill, Name: "plan", Change: Added, Tokens: 100, Delta: 100, Share: 100.0 / 1080, Notable: true},
+		{Time: at(30), Machine: "m", Kind: PartSkill, Name: "report", Change: Gone, Delta: -900, Share: -900.0 / 1980, Notable: true},
+		{Time: at(30), Machine: "m", Kind: PartTool, Name: "Artifact", Change: Gone, Delta: -9000, Share: -9000.0 / 10080, Notable: true},
+		{Time: at(90), Machine: "m", Kind: PartInstructions, Name: "/a/AGENTS.md", Change: Added, Tokens: 500, Delta: 500, Share: 500.0 / 2380, Notable: true},
+		{Time: at(90), Machine: "m", Kind: PartSkill, Name: "report", Change: Added, Tokens: 900, Delta: 900, Share: 900.0 / 2380, Notable: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("changes %+v", got)

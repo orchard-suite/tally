@@ -18,7 +18,8 @@ import (
 // view token may see: the efficiency score and its causes, cost by model,
 // the setup changes that may explain a move, and quota drawdown. Each is
 // GET /v1/views/<name>?from=&to=&step=, from and to as RFC 3339 or Unix
-// milliseconds and step day or hour, and answers a JSON array.
+// milliseconds and step day or hour, and answers a JSON array. Changes
+// takes notable=true for the notable ones alone.
 
 // ParseViewTokens reads VIEW_TOKENS: machine+machine=hex sha256 of a view
 // token, comma separated. The map is the hash to the machines it sees.
@@ -170,6 +171,9 @@ func (c *Collector) View(w http.ResponseWriter, r *http.Request) {
 		}
 	case "changes":
 		value, err = c.views.get(sp.key(view, machines), func() (any, error) { return c.changes(ctx, machines, sp) })
+		if err == nil && r.URL.Query().Get("notable") == "true" {
+			value = slices.DeleteFunc(slices.Clone(value.([]ChangeView)), func(c ChangeView) bool { return !c.Notable })
+		}
 	case "drawdown":
 		value, err = c.views.get(sp.key(view, nil), func() (any, error) { return c.drawdown(ctx, sp) })
 	default:
