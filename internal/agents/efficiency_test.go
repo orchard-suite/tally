@@ -56,8 +56,12 @@ func TestTheScoreIsDollarsPerActiveHourAndSplitsIntoItsCauses(t *testing.T) {
 	if len(models) != 2 || models[0].Model != "claude-opus-5-5" || !near(models[0].Dollars, (lead+sub)/0.5) || !near(models[1].Dollars, del/0.5) {
 		t.Errorf("models %+v", models)
 	}
-	if s.Step.Requests != 0 || s.Step.Cost != 0 {
+	if s.Step.Requests != 0 || s.Step.Cost != 0 || s.Step.Score != nil {
 		t.Errorf("the step ending at %s spent nothing, got %+v", end, s.Step)
+	}
+	steps, _ := Efficiency(rows, turns, prices, []time.Time{at.Add(time.Hour), end}, time.Hour)
+	if own := steps[0].Step; own.Score == nil || own.ActiveHours != 0.5 || !near(*own.Score, cost/0.5) {
+		t.Errorf("the first hour's own score: %+v, want %v", own, cost/0.5)
 	}
 }
 

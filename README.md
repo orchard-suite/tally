@@ -313,7 +313,7 @@ the machines it names (`VIEW_TOKENS`):
 
 | View | Rows |
 | --- | --- |
-| `GET /v1/views/efficiency` | Each point's score, its three causes, its dollars by origin, and what the step spent by token kind |
+| `GET /v1/views/efficiency` | Each point's score, its three causes, its dollars by origin, and what the step spent on its own: its dollars per active hour and its tokens by kind |
 | `GET /v1/views/models` | Each model's dollars per active hour |
 | `GET /v1/views/changes` | Each setup change, its share of the setup, and a line that says it; `notable=true` keeps the notable ones |
 | `GET /v1/views/drawdown` | Each subscription quota pool's used percent, naming no account |

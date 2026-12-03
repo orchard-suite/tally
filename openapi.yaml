@@ -908,8 +908,9 @@ components:
         step: { $ref: "#/components/schemas/Spent" }
     Spent:
       type: object
-      required: [active_hours, cost, requests, input, cache_write, cache_read, output]
+      required: [score, active_hours, cost, requests, input, cache_write, cache_read, output]
       properties:
+        score: { type: [number, "null"], description: The span's own dollars per active hour; null with no active hours. }
         active_hours: { type: number }
         cost: { type: number }
         requests: { type: integer }

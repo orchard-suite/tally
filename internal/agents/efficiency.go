@@ -66,13 +66,15 @@ type Score struct {
 
 // Spent is the work and tokens of a span.
 type Spent struct {
-	ActiveHours float64 `json:"active_hours"`
-	Cost        float64 `json:"cost"`
-	Requests    int64   `json:"requests"`
-	Input       int64   `json:"input"`
-	CacheWrite  int64   `json:"cache_write"`
-	CacheRead   int64   `json:"cache_read"`
-	Output      int64   `json:"output"`
+	// Score is the span's own dollars per active hour; nil with no active hours.
+	Score       *float64 `json:"score"`
+	ActiveHours float64  `json:"active_hours"`
+	Cost        float64  `json:"cost"`
+	Requests    int64    `json:"requests"`
+	Input       int64    `json:"input"`
+	CacheWrite  int64    `json:"cache_write"`
+	CacheRead   int64    `json:"cache_read"`
+	Output      int64    `json:"output"`
 }
 
 // ModelScore is one model's share of the score at one point.
@@ -144,8 +146,10 @@ func (b *bins) accumulate() {
 
 // span is the sums of blocks [i, j).
 func (b *bins) span(i, j int) Spent {
-	return Spent{ActiveHours: float64(b.active[j]-b.active[i]) * Block.Hours(), Cost: b.cost[j] - b.cost[i], Requests: b.req[j] - b.req[i],
+	s := Spent{ActiveHours: float64(b.active[j]-b.active[i]) * Block.Hours(), Cost: b.cost[j] - b.cost[i], Requests: b.req[j] - b.req[i],
 		Input: b.input[j] - b.input[i], CacheWrite: b.write[j] - b.write[i], CacheRead: b.read[j] - b.read[i], Output: b.output[j] - b.output[i]}
+	s.Score = ratio(s.Cost, s.ActiveHours)
+	return s
 }
 
 // Points are the times a view is drawn at: each step boundary in zone
@@ -233,7 +237,7 @@ func Efficiency(rows []Row, turns []TurnRow, prices Table, points []time.Time, s
 		}
 		s := Score{Time: t, ActiveHours: w.ActiveHours, Cost: w.Cost, Step: b.span(index(prev), j)}
 		context := float64(w.Input + w.CacheWrite + w.CacheRead)
-		s.Score = ratio(w.Cost, w.ActiveHours)
+		s.Score = w.Score
 		s.RequestsPerHour = ratio(float64(w.Requests), w.ActiveHours)
 		s.ContextPerRequest = ratio(context, float64(w.Requests))
 		s.DollarsPerMillion = ratio(w.Cost*1e6, context)
