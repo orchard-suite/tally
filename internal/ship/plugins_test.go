@@ -49,7 +49,7 @@ func TestAPlaceKeptUnderEarlierRulesIsReadAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	long := time.Now().Add(-2 * Reread)
+	long := time.Now().Add(-90 * 24 * time.Hour)
 	if err := os.Chtimes(old, long, long); err != nil {
 		t.Fatal(err)
 	}
@@ -63,11 +63,13 @@ func TestAPlaceKeptUnderEarlierRulesIsReadAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, kept := s.files[recent]; kept {
-		t.Error("a transcript written to lately is read again from its start")
+	for _, p := range []string{recent, old} {
+		if _, kept := s.files[p]; kept {
+			t.Errorf("%s is read again from its start, however old", p)
+		}
 	}
-	if s.files[old].Offset != 3 || s.files["/elsewhere/ion.jsonl"].Size != 9 {
-		t.Errorf("an old transcript and another agent's file keep their place: %+v", s.files)
+	if s.files["/elsewhere/ion.jsonl"].Size != 9 {
+		t.Errorf("another agent's file keeps its place: %+v", s.files)
 	}
 	if _, held := s.convs["claude:a"]; held {
 		t.Error("an active conversation is built again from its transcript, so the replies it claimed are read under the new rules")

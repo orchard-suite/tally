@@ -32,6 +32,9 @@ type Config struct {
 	Token string
 	// Claude is Claude Code's projects folder.
 	Claude string
+	// Archive is where quiet transcripts are kept after Claude Code
+	// deletes them (archive.go); empty keeps none.
+	Archive string
 	// Plugins is Claude Code's record of the plugins it has installed.
 	Plugins string
 	// T3 is T3 Code's state database.
@@ -58,7 +61,7 @@ type Config struct {
 }
 
 // FromEnv reads TALLY_URL, TALLY_TOKEN or TALLY_TOKEN_FILE, CLAUDE_PROJECTS,
-// T3_STATE, ION_DIR, SHIP_STATE, SHIP_EVERY, SHIP_ROUTE or SHIP_EXCEPT, and
+// SHIP_ARCHIVE (off keeps none), T3_STATE, ION_DIR, SHIP_STATE, SHIP_EVERY, SHIP_ROUTE or SHIP_EXCEPT, and
 // ClaudeEnv.
 func FromEnv() (Config, error) {
 	home, err := os.UserHomeDir()
@@ -70,14 +73,18 @@ func FromEnv() (Config, error) {
 		return Config{}, err
 	}
 	c := Config{
-		URL:    strings.TrimRight(os.Getenv("TALLY_URL"), "/"),
-		Token:  os.Getenv("TALLY_TOKEN"),
-		Claude: env("CLAUDE_PROJECTS", filepath.Join(home, ".claude", "projects")),
-		T3:     env("T3_STATE", filepath.Join(home, ".t3", "userdata", "statev2.sqlite")),
-		Ion:    env("ION_DIR", filepath.Join(home, ".ion")),
-		State:  env("SHIP_STATE", filepath.Join(conf, "tally", "ship.json")),
-		Every:  time.Minute,
-		Route:  strings.ToLower(strings.TrimSpace(os.Getenv("SHIP_ROUTE"))),
+		URL:     strings.TrimRight(os.Getenv("TALLY_URL"), "/"),
+		Token:   os.Getenv("TALLY_TOKEN"),
+		Claude:  env("CLAUDE_PROJECTS", filepath.Join(home, ".claude", "projects")),
+		Archive: env("SHIP_ARCHIVE", filepath.Join(home, ".local", "share", "tally", "archive")),
+		T3:      env("T3_STATE", filepath.Join(home, ".t3", "userdata", "statev2.sqlite")),
+		Ion:     env("ION_DIR", filepath.Join(home, ".ion")),
+		State:   env("SHIP_STATE", filepath.Join(conf, "tally", "ship.json")),
+		Every:   time.Minute,
+		Route:   strings.ToLower(strings.TrimSpace(os.Getenv("SHIP_ROUTE"))),
+	}
+	if c.Archive == "off" {
+		c.Archive = ""
 	}
 	if except := strings.ToLower(strings.TrimSpace(os.Getenv("SHIP_EXCEPT"))); except != "" {
 		if c.Route != "" {
@@ -223,7 +230,7 @@ func (s *Shipper) Round(ctx context.Context) error {
 		batch.Installed = &installed
 		marks[installedMark] = h
 	}
-	n := len(batch.Works) + len(batch.Conversations) + len(batch.Buckets) + len(batch.Uses) + len(batch.SkillTokens) + len(batch.Turns)
+	n := len(batch.Works) + len(batch.Conversations) + len(batch.Buckets) + len(batch.Uses) + len(batch.SkillTokens) + len(batch.Turns) + len(batch.Setups)
 	if batch.Installed != nil {
 		n++
 	}
@@ -234,6 +241,9 @@ func (s *Shipper) Round(ctx context.Context) error {
 	}
 	for k, v := range marks {
 		s.sent[k] = v
+	}
+	for _, x := range batch.Setups {
+		s.convs[x.Conversation].Setup.Sent = true
 	}
 	for id, c := range s.convs {
 		clear(c.Dirty)
@@ -254,10 +264,18 @@ func (s *Shipper) Round(ctx context.Context) error {
 	if err := s.save(); err != nil {
 		return err
 	}
-	if read == 0 && n == 0 && forgot == 0 {
+	kept := 0
+	if s.cfg.Archive != "" {
+		if paths, err := transcripts(s.cfg.Claude); err == nil {
+			if kept, err = s.archive().Keep(paths, time.Now(), ArchiveBudget); err != nil {
+				s.log.Warn("transcripts not archived", "error", err)
+			}
+		}
+	}
+	if read == 0 && n == 0 && forgot == 0 && kept == 0 {
 		return nil
 	}
-	s.log.Info("ship round done", "files_read", read, "works", len(batch.Works), "conversations", len(batch.Conversations), "buckets", len(batch.Buckets), "uses", len(batch.Uses), "skill_tokens", len(batch.SkillTokens), "turns", len(batch.Turns), "held_off_route", held, "active", len(s.convs), "forgot", forgot, "took_ms", time.Since(started).Milliseconds())
+	s.log.Info("ship round done", "files_read", read, "works", len(batch.Works), "conversations", len(batch.Conversations), "buckets", len(batch.Buckets), "uses", len(batch.Uses), "skill_tokens", len(batch.SkillTokens), "turns", len(batch.Turns), "setups", len(batch.Setups), "archived", kept, "held_off_route", held, "active", len(s.convs), "forgot", forgot, "took_ms", time.Since(started).Milliseconds())
 	return nil
 }
 
@@ -268,6 +286,13 @@ func (s *Shipper) read() (int, error) {
 	paths, err := transcripts(s.cfg.Claude)
 	if err != nil {
 		return 0, err
+	}
+	if s.cfg.Archive != "" {
+		gone, err := s.archive().Gone()
+		if err != nil {
+			s.log.Warn("archive not read", "error", err)
+		}
+		paths = append(paths, gone...)
 	}
 	type job struct {
 		f     File
@@ -280,16 +305,16 @@ func (s *Shipper) read() (int, error) {
 		if !ok {
 			continue
 		}
-		fi, err := os.Stat(p)
-		if err != nil {
+		size, ok := s.size(p)
+		if !ok {
 			continue
 		}
-		if st := s.files[p]; fi.Size() == st.Offset {
+		if st := s.files[p]; size == st.Offset {
 			continue
 		}
 		j := job{f: f}
 		if f.Agent != "" {
-			if b, err := os.ReadFile(strings.TrimSuffix(p, ".jsonl") + ".meta.json"); err == nil {
+			if b, err := s.archive().Meta(p); err == nil {
 				_ = json.Unmarshal(b, &j.meta)
 			}
 			j.depth = max(j.meta.SpawnDepth, 1)
@@ -322,28 +347,76 @@ func transcripts(root string) ([]string, error) {
 	return append(sessions, subagents...), nil
 }
 
+func (s *Shipper) archive() Archive { return Archive{Dir: s.cfg.Archive, Root: s.cfg.Claude} }
+
+// size is how long a transcript is, where Claude Code keeps it or, once
+// it is gone, as the archive kept it.
+func (s *Shipper) size(path string) (int64, bool) {
+	if fi, err := os.Stat(path); err == nil {
+		return fi.Size(), true
+	}
+	if s.cfg.Archive == "" {
+		return 0, false
+	}
+	r, size, err := s.archive().Open(path)
+	if err != nil {
+		return 0, false
+	}
+	r.Close()
+	return size, true
+}
+
+// open opens a transcript at offset, from the archive once Claude Code
+// deleted it, and says how long it is.
+func (s *Shipper) open(path string, offset func(size int64) int64) (io.ReadCloser, error) {
+	fh, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) && s.cfg.Archive != "" {
+		r, size, err := s.archive().Open(path)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := io.CopyN(io.Discard, r, offset(size)); err != nil {
+			r.Close()
+			return nil, err
+		}
+		return r, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	fi, err := fh.Stat()
+	if err == nil {
+		_, err = fh.Seek(offset(fi.Size()), io.SeekStart)
+	}
+	if err != nil {
+		fh.Close()
+		return nil, err
+	}
+	return fh, nil
+}
+
 func (s *Shipper) readFile(f File, meta SubagentMeta) error {
-	fh, err := os.Open(f.Path)
+	st := s.files[f.Path]
+	fh, err := s.open(f.Path, func(size int64) int64 {
+		if size < st.Offset {
+			// Rewritten from the start: read it again. Its replies are
+			// already claimed while the conversation is active.
+			st.Offset = 0
+		}
+		return st.Offset
+	})
 	if err != nil {
 		return err
 	}
 	defer fh.Close()
-	fi, err := fh.Stat()
-	if err != nil {
-		return err
-	}
-	st := s.files[f.Path]
-	if fi.Size() < st.Offset {
-		// Rewritten from the start: read it again. Its replies are already
-		// claimed while the conversation is active.
-		st.Offset = 0
-	}
-	if _, err := fh.Seek(st.Offset, io.SeekStart); err != nil {
-		return err
-	}
 	c := s.convs[f.Conversation]
 	if c == nil {
 		c = NewConv()
+		if st.Offset > 0 {
+			// Its start was read before: a setup read from here would
+			// miss what the session loaded first.
+			c.Setup = &Setup{Done: true, Sent: true}
+		}
 		s.convs[f.Conversation] = c
 	}
 	k, ok := s.known[f.Conversation]
@@ -639,6 +712,11 @@ func (s *Shipper) changes(works []agents.Work, convs []agents.Conversation, rout
 				t := c.Turns[m]
 				b.Turns = append(b.Turns, agents.Turn{Conversation: id, Minute: time.Unix(m, 0).UTC(), Prompts: t.Prompts, Notices: t.Notices})
 			}
+			// A session's setup goes the same way, once, when its first
+			// request has gone out. A subagent's is its session's.
+			if x := c.Setup; x != nil && x.Done && !x.Sent && x.Minute != 0 && len(x.Parts) > 0 && !strings.Contains(id, "/") && strings.HasPrefix(id, "claude:") {
+				b.Setups = append(b.Setups, agents.Setup{Conversation: id, Minute: time.Unix(x.Minute, 0).UTC(), Digest: x.Digest(), Parts: x.Parts})
+			}
 		}
 	}
 	on := func(id string) bool { return route.Host == "" || s.known[id].Routed }
@@ -718,6 +796,13 @@ func (s *Shipper) post(ctx context.Context, b agents.Batch) error {
 		if size++; size == agents.MaxRecords {
 			flush()
 		}
+	}
+	for _, x := range b.Setups {
+		if size+1+len(x.Parts) > agents.MaxRecords {
+			flush()
+		}
+		cur.Setups = append(cur.Setups, x)
+		size += 1 + len(x.Parts)
 	}
 	flush()
 	if b.Installed != nil {
@@ -820,6 +905,7 @@ type savedConv struct {
 	Uses    []savedUse    `json:"uses,omitempty"`
 	Skills  []savedSkill  `json:"skills,omitempty"`
 	Turns   []savedTurn   `json:"turns,omitempty"`
+	Setup   *Setup        `json:"setup,omitempty"`
 	Model   string        `json:"model,omitempty"`
 	Sub     bool          `json:"sub,omitempty"`
 	Last    time.Time     `json:"last"`
@@ -851,7 +937,7 @@ type savedBucket struct {
 func (s *Shipper) save() error {
 	out := saved{Version: stateVersion, Files: s.files, Known: s.known, Sent: s.sent, Active: map[string]savedConv{}}
 	for id, c := range s.convs {
-		sc := savedConv{Last: c.Last, Model: c.Model, Sub: c.Sub}
+		sc := savedConv{Last: c.Last, Model: c.Model, Sub: c.Sub, Setup: c.Setup}
 		for k, n := range c.Uses {
 			sc.Uses = append(sc.Uses, savedUse{UseKey: k, Count: n})
 		}
@@ -907,7 +993,7 @@ func (s *Shipper) load() error {
 	}
 	for id, sc := range in.Active {
 		c := NewConv()
-		c.Last, c.Model, c.Sub = sc.Last, sc.Model, sc.Sub
+		c.Last, c.Model, c.Sub, c.Setup = sc.Last, sc.Model, sc.Sub, sc.Setup
 		for _, su := range sc.Uses {
 			c.Uses[su.UseKey] = su.Count
 		}
@@ -930,40 +1016,33 @@ func (s *Shipper) load() error {
 		s.convs[id] = c
 	}
 	if in.Version < stateVersion {
-		s.reread(time.Now())
+		s.reread()
 	}
 	return nil
 }
 
 // stateVersion counts the rules a shipper posts under. A place kept under
 // earlier rules is read again where the new ones post more.
-const stateVersion = 5
+const stateVersion = 6
 
 // installedMark is where the shipper remembers the installed plugins tally
 // last took.
 const installedMark = "installed"
 
-// Reread is how far back a shipper under new rules reads again: the span a
-// count of uses covers, and the span the board's orchestration reads.
-const Reread = 31 * 24 * time.Hour
-
-// reread makes the next round read again every Claude Code transcript and
-// Ion conversation written to within Reread, from the start: version 2
+// reread makes the next round read again every Claude Code transcript,
+// kept or archived, and Ion conversation, from the start: version 2
 // posts a plugin's use off the route, which earlier rules counted and kept;
 // version 3 posts turns, version 4 the tokens each skill drove, and
 // version 5 places each Claude Code reply by its sign-in, which earlier
-// rules did not read. Every active conversation is built again from
+// rules did not read, and version 6 each session's setup. Every active conversation is built again from
 // its transcript, since one it holds has claimed replies whose skill it
 // never read; a reply is still counted once. Every record is an upsert of a
 // whole minute, so what tally already took lands as it was.
-func (s *Shipper) reread(now time.Time) {
+func (s *Shipper) reread() {
 	n := 0
 	for path := range s.files {
-		if !strings.HasPrefix(path, s.cfg.Claude) && !strings.HasPrefix(path, s.cfg.Ion) {
-			continue
-		}
-		fi, err := os.Stat(path)
-		if err != nil || now.Sub(fi.ModTime()) > Reread {
+		under := func(root string) bool { return root != "" && strings.HasPrefix(path, root) }
+		if !under(s.cfg.Claude) && !under(s.cfg.Ion) {
 			continue
 		}
 		delete(s.files, path)

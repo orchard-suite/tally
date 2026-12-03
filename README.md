@@ -69,9 +69,13 @@ skills and commands each installed plugin lists to the agent, with the
 tokens each listing takes; and each minute's turns, the lines that started
 an agent's work: prompts, from the person or the lead agent that started
 it, and notices, from a system or a program (a background task done,
-another session's message, a `claude -p` script). It sends ids, titles,
-names, and counts, never a prompt, a reply, a file, or what a tool was
-asked.
+another session's message, a `claude -p` script); and each Claude Code
+session's setup, what it loaded before its first request: the harness's
+version, its system text, each tool it sent in full, each skill it listed,
+each instruction file, each hook that ran, and each tool server's
+instructions, each as a digest and a size in tokens. It sends ids, titles,
+names, digests, and counts, never a prompt, a reply, a file, or what a tool
+was asked.
 
 - **Work.** A T3 thread a person started, with every thread it delegated
   and every subagent inside them, is one work. T3 runs Claude Code by its
@@ -93,6 +97,12 @@ asked.
   what tally had, so a post sent twice stores once. The shipper saves its
   place (`SHIP_STATE`, default `~/Library/Application Support/tally/ship.json`
   on a Mac) only after tally took everything; a failed post is sent again.
+- **Nothing is lost to cleanup.** Claude Code deletes a transcript a month
+  after its last line. The shipper keeps a gzipped copy of every transcript
+  quiet for an hour (`SHIP_ARCHIVE`, default `~/.local/share/tally/archive`,
+  shared by every shipper on the machine, at most 200 a round) and reads
+  the copy once the transcript is gone, so a new shipper, a reset, or a new
+  rule posts the machine's whole history.
 - **The machine is the token's.** `SHIP_TOKENS` holds each machine's token
   as a sha256, so the list can live in git. The token itself stays on the
   machine (`TALLY_TOKEN_FILE`).
@@ -271,6 +281,44 @@ token, for a run the machine posted, reading `~/.config/tally/ship-url`
 `TALLY_TOKEN_FILE` are not set. What a run spends after it finishes, and
 the minute the shipper has not posted yet, stay out of the record; they
 count in tally.
+
+### Efficiency
+
+One number says whether the same work is getting dearer: list-price
+dollars per active hour, over the seven days up to each point. An active
+hour is four quarter hours in which a person prompted a lead conversation,
+so a background agent, a bigger context, or a dearer model raises it, and
+more work does not. It splits exactly into three causes:
+
+```text
+dollars per active hour = requests per active hour
+                        × context tokens per request
+                        × dollars per million context tokens
+```
+
+Context tokens are what a request reads (input, cache writes, cache
+reads); dollars count output too. The score also splits by origin (the
+lead conversation, its subagents, the conversations it delegated to) and
+by model. When it moves, the setup changes say why: each session's setup
+is compared with the machine's sessions before it, and a part is added,
+changed (its text, or its size by 50 tokens and 5%), or gone (a skill,
+hook, tool, or tool server no five later sessions loaded).
+
+A dashboard reads them on the API port with a view token, which sees only
+the machines it names (`VIEW_TOKENS`):
+
+| View | Rows |
+| --- | --- |
+| `GET /v1/views/efficiency` | Each point's score, its three causes, its dollars by origin, and what the step spent by token kind |
+| `GET /v1/views/models` | Each model's dollars per active hour |
+| `GET /v1/views/changes` | Each setup change, with a line that says it |
+| `GET /v1/views/drawdown` | Each subscription quota pool's used percent, naming no account |
+
+Each takes `from` and `to` (RFC 3339 or Unix milliseconds, as Grafana's
+`${__from}` and `${__to}` give) and `step` (`day` or `hour`). Points fall
+on each step's boundary in the board's zone, and at `to`. Quota readings
+are kept in the store every 15 minutes, read from `PROMETHEUS_URL` from
+30 days back on the first round, so drawdown outlives the metric store.
 
 ### A managed fleet
 
@@ -501,6 +549,7 @@ page's telemetry goes through `POST /api/telemetry` as the Faro app
 | `ORRERY_USES` | off | `blueprint=template,...`: where the `uses` writer counts plugins and skills, each template naming `{plugin}`, and a skill's also `{skill}` |
 | `AGENTS_DB` | off | The agent store, one SQLite file; the `agents` collector and `POST /v1/usage` are off without it |
 | `SHIP_TOKENS` | empty | `machine=<sha256 hex of its token>,...`: who may post agent usage, and as which machine |
+| `VIEW_TOKENS` | empty | `machine+machine=<sha256 hex of its token>,...`: who may read the views, and which machines each sees |
 | `DETAIL_ROLE` | empty | The bare front-door role a person needs to see agent spend by user. Empty shows it to everyone the board admits. This role alone also opens the board |
 | `ADMIN_ROLE` | empty | The bare front-door role a person needs to see the work itself: each work and conversation, with titles, projects, timelines, and child agents. An admin sees spend by user too. Empty shows it to everyone who sees spend by user. This role alone also opens the board |
 | `AGENTS_BILLING` | `subscription` | How agent work is paid for. `subscription`: a plan pays, and its cost at API prices is what it would have cost. `api`: it is billed by the token, so the last 30 days of it join the `ai` category as spend, with this month and last month beside it |
@@ -512,6 +561,7 @@ page's telemetry goes through `POST /api/telemetry` as the Faro app
 | `VANTAGE_INTERVAL` | `5m` | How often the hub's change feed is read |
 | `TALLY_URL`, `TALLY_TOKEN` or `TALLY_TOKEN_FILE` | | `tally ship`: where to post, and this machine's token |
 | `CLAUDE_PROJECTS`, `ION_DIR`, `T3_STATE`, `SHIP_STATE`, `SHIP_EVERY` | `~/.claude/projects`, `~/.ion`, `~/.t3/userdata/statev2.sqlite`, the user config folder, `1m` | `tally ship`: what it reads, where it keeps its place, and how often |
+| `SHIP_ARCHIVE` | `~/.local/share/tally/archive` | `tally ship`: where quiet transcripts are kept after Claude Code deletes them; `off` keeps none |
 | `SHIP_ROUTE` | empty | `tally ship`: an AI gateway's host, such as `ai.example.com`. Only replies that gateway served are posted; empty posts every reply |
 | `SHIP_EXCEPT` | empty | `tally ship`: an AI gateway's host. Every reply that gateway did not serve is posted, for the person's own tally beside the gateway's; not with `SHIP_ROUTE` |
 | `SHIP_INTUNE` | off | `mac:<id>,windows:<id>`: the Intune scripts whose output names each fleet machine's token hash; the `intune` collector enrolls them |

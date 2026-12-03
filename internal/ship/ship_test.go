@@ -94,6 +94,7 @@ type fakeTally struct {
 	buckets   map[string]agents.Bucket
 	turns     []agents.Turn
 	uses      []agents.Use
+	setups    []agents.Setup
 	installed *agents.Installed
 	posts     int
 	refuse    bool
@@ -126,6 +127,7 @@ func (f *fakeTally) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.turns = append(f.turns, b.Turns...)
 	f.uses = append(f.uses, b.Uses...)
+	f.setups = append(f.setups, b.Setups...)
 	if b.Installed != nil {
 		f.installed = b.Installed
 	}

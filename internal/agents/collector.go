@@ -30,6 +30,9 @@ type Collector struct {
 	log      *slog.Logger
 	inst     *collect.Instruments
 	machines map[string]string
+	// viewers are the machines each view token sees, by its hash.
+	viewers  map[string][]string
+	views    viewCache
 	owners   map[string]string
 	billing  string
 	zone     *time.Location
@@ -132,6 +135,10 @@ func FromEnv(log *slog.Logger, inst *collect.Instruments) (*Collector, error) {
 	if err != nil {
 		return nil, err
 	}
+	viewers, err := ParseViewTokens(os.Getenv("VIEW_TOKENS"))
+	if err != nil {
+		return nil, err
+	}
 	zone, err := collect.Zone()
 	if err != nil {
 		return nil, err
@@ -148,7 +155,7 @@ func FromEnv(log *slog.Logger, inst *collect.Instruments) (*Collector, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Collector{store: store, log: log, inst: inst, machines: machines, owners: owners, billing: billing, zone: zone,
+	c := &Collector{store: store, log: log, inst: inst, machines: machines, viewers: viewers, owners: owners, billing: billing, zone: zone,
 		every: collect.Interval(os.Getenv("AGENTS_INTERVAL"), 5*time.Minute), pricesAt: os.Getenv("PRICES_URL"),
 		pricesFile: os.Getenv("PRICES_FILE"), client: &http.Client{Timeout: time.Minute}}
 	if c.pricesAt == "" {

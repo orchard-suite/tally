@@ -76,6 +76,8 @@ type Conv struct {
 	Turns map[int64]Turns
 	// DirtyTurns are the minutes whose turns changed since the last post.
 	DirtyTurns map[int64]struct{}
+	// Setup is what the session loaded before its first request.
+	Setup *Setup
 	// Model is the model of its newest reply: a command the person typed
 	// is counted under it, since a typed line names no model.
 	Model string
@@ -224,6 +226,9 @@ func subscription(betas []string) bool {
 }
 
 func readLine(line []byte, c *Conv, info *Info, claim Claim) {
+	if started(line, c) {
+		return
+	}
 	assistant := bytes.Contains(line, markAssistant)
 	title := bytes.Contains(line, markAITitle) || bytes.Contains(line, markCustom)
 	needCWD := info.CWD == "" && bytes.Contains(line, markCWD)

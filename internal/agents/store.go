@@ -115,6 +115,30 @@ CREATE TABLE IF NOT EXISTS installed (
   version     TEXT NOT NULL,
   PRIMARY KEY (machine, name, marketplace)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS setups (
+  machine      TEXT NOT NULL,
+  conversation TEXT NOT NULL,
+  minute       INTEGER NOT NULL,
+  digest       TEXT NOT NULL,
+  PRIMARY KEY (machine, conversation)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS setup_parts (
+  setup  TEXT NOT NULL,
+  kind   TEXT NOT NULL,
+  name   TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  tokens INTEGER NOT NULL,
+  PRIMARY KEY (setup, kind, name)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS quota (
+  provider TEXT NOT NULL,
+  account  TEXT NOT NULL,
+  scope    TEXT NOT NULL,
+  window   TEXT NOT NULL,
+  minute   INTEGER NOT NULL,
+  used     REAL NOT NULL,
+  PRIMARY KEY (provider, account, scope, window, minute)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS machines (
   machine   TEXT PRIMARY KEY,
   last_post INTEGER NOT NULL
@@ -189,6 +213,17 @@ func (s *Store) Apply(ctx context.Context, machine string, b Batch, now time.Tim
 			}
 		}
 	}
+	for _, x := range b.Setups {
+		// Sessions that loaded the same things share one list of parts.
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO setups (machine, conversation, minute, digest) VALUES (?, ?, ?, ?)`, machine, x.Conversation, x.Minute.Unix(), x.Digest); err != nil {
+			return err
+		}
+		for _, p := range x.Parts {
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO setup_parts (setup, kind, name, digest, tokens) VALUES (?, ?, ?, ?, ?)`, x.Digest, p.Kind, p.Name, p.Digest, p.Tokens); err != nil {
+				return err
+			}
+		}
+	}
 	if b.Installed != nil {
 		// The whole list: what the machine no longer has goes with the rest.
 		for _, table := range []string{"installed", "listings"} {
@@ -224,7 +259,7 @@ func (s *Store) Withdraw(ctx context.Context, machine string) (int64, error) {
 	}
 	defer tx.Rollback()
 	var buckets int64
-	for _, table := range []string{"usage", "uses", "skill_tokens", "turns", "installed", "listings", "conversations", "works", "machines"} {
+	for _, table := range []string{"usage", "uses", "skill_tokens", "turns", "setups", "installed", "listings", "conversations", "works", "machines"} {
 		res, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE machine = ?`, machine)
 		if err != nil {
 			return 0, err
@@ -232,6 +267,9 @@ func (s *Store) Withdraw(ctx context.Context, machine string) (int64, error) {
 		if table == "usage" {
 			buckets, _ = res.RowsAffected()
 		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM setup_parts WHERE setup NOT IN (SELECT digest FROM setups)`); err != nil {
+		return 0, err
 	}
 	return buckets, tx.Commit()
 }

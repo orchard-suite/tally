@@ -22,6 +22,7 @@ type Batch struct {
 	Uses          []Use          `json:"uses,omitempty"`
 	SkillTokens   []SkillTokens  `json:"skill_tokens,omitempty"`
 	Turns         []Turn         `json:"turns,omitempty"`
+	Setups        []Setup        `json:"setups,omitempty"`
 	// Installed is every plugin the machine has installed, when the shipper
 	// says: the whole list, replacing what the machine said before. Nil says
 	// nothing; an empty list says it has none.
@@ -216,7 +217,11 @@ const (
 
 // Validate refuses a batch the store must not take.
 func (b Batch) Validate() error {
-	if n := len(b.Works) + len(b.Conversations) + len(b.Buckets) + len(b.Uses) + len(b.SkillTokens) + len(b.Turns); n == 0 && b.Installed == nil {
+	n := len(b.Works) + len(b.Conversations) + len(b.Buckets) + len(b.Uses) + len(b.SkillTokens) + len(b.Turns)
+	for _, s := range b.Setups {
+		n += 1 + len(s.Parts)
+	}
+	if n == 0 && b.Installed == nil {
 		return errors.New("empty batch")
 	} else if n > MaxRecords {
 		return fmt.Errorf("%d records, more than %d", n, MaxRecords)
@@ -315,6 +320,11 @@ func (b Batch) Validate() error {
 		}
 		if t.Minute.IsZero() || !t.Minute.Equal(t.Minute.Truncate(time.Minute)) || t.Prompts < 0 || t.Notices < 0 {
 			return fmt.Errorf("turn %s: not a whole minute or a negative count", t.Conversation)
+		}
+	}
+	for _, s := range b.Setups {
+		if err := s.validate(); err != nil {
+			return err
 		}
 	}
 	return nil

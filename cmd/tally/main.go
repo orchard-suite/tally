@@ -241,18 +241,20 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if uses != nil {
 		collectors = append(collectors, uses)
 	}
-	names := make([]string, 0, len(collectors))
-	for _, c := range collectors {
-		names = append(names, c.Name())
-	}
-	inst.Start(ctx, log, collectors)
-
 	var prom *promapi.Client
 	if base := os.Getenv("PROMETHEUS_URL"); base != "" {
 		if prom, err = azure.Prometheus(base); err != nil {
 			return err
 		}
 	}
+	if ag != nil && prom != nil {
+		collectors = append(collectors, agents.NewQuotas(ag.Store(), prom, log))
+	}
+	names := make([]string, 0, len(collectors))
+	for _, c := range collectors {
+		names = append(names, c.Name())
+	}
+	inst.Start(ctx, log, collectors)
 	relay, err := faro.NewRelay(faro.Config{Service: collect.Service, Version: version, URL: os.Getenv("FARO_URL"), Key: os.Getenv("FARO_API_KEY")}, log)
 	if err != nil {
 		return err

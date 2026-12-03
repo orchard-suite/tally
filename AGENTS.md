@@ -61,6 +61,12 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   subagent tail); `spend.go` rolls runs up through the items they claimed,
   each minute whole to one item, and `GET /v1/runs/{run}` prices one run
   for the machine that posted it, in the shape a Vantage run record holds.
+  `efficiency.go` is the score: list-price dollars per active hour over a
+  rolling week, in quarter-hour blocks with running sums, with its three
+  causes, origins, and models; `setup.go` turns sessions' setups into
+  changes; `quota.go` keeps quota readings from Prometheus and pools them;
+  `views.go` serves them to a view token (`VIEW_TOKENS`), each answer
+  reused for a minute.
   `orchestration.go` is each person's days of agent work: an agent works
   from a turn to its last reply before the next, a lead waits on its person
   from its last reply to their next prompt, and a person's hours run from
@@ -105,8 +111,13 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   tokens at three characters a token), said whole whenever the list
   changes. A use of no plugin stays with its replies. A place kept
   under earlier rules is read again (`stateVersion`, `reread`): every
-  transcript written to within `Reread`, so a change to what is posted
-  fills in the window a count covers. Claude Code's
+  transcript, kept or archived, so a change to what is posted fills in
+  the machine's whole history. `archive.go` keeps a gzipped copy of each
+  transcript quiet for an hour, its size in the gzip header, and the
+  shipper reads the copy once Claude Code deletes the transcript.
+  `setup.go` reads what a main session loaded before its first request
+  (`api-request-shape`) into one `agents.Setup`, sent once like its
+  turns. Claude Code's
   replies are placed one by one by their sign-in: Claude Code writes each
   request (`api-request`) before its reply, and asks for its OAuth beta
   only on a subscription, so a conversation takes its newest request's
@@ -175,7 +186,9 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   (`pool.Machine`: the rotation, the pools that apply to its models, and
   one number for how close it is to nothing), and `GET /v1/runs/{run}`,
   what one of the machine's runs cost, which `tally ship cost` prints for
-  a Vantage bridge; all of them trust only a shipper's bearer token. What of agent work a person sees is
+  a Vantage bridge; all of them trust only a shipper's bearer token.
+  `GET /v1/views/{view}` trusts only a view token, and sees only the
+  machines it names. What of agent work a person sees is
   `Report.Limit`: spend by user needs `DETAIL_ROLE`, the work and its
   conversations need `ADMIN_ROLE`, and everyone else gets totals and
   models. Spend by item, scope, and agent names no person, so every tier

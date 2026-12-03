@@ -12,6 +12,8 @@ info:
     only the front door may reach it. The API port takes each machine's
     shipper posts (POST /v1/usage) and answers what one of its agent runs
     cost (GET /v1/runs/{run}), let in by the machine's bearer token alone.
+    It also serves the series a dashboard draws (GET /v1/views/{view}), let
+    in by a view token that sees only the machines it names.
 
     Every error is a plain text message, one line long.
 tags:
@@ -292,6 +294,61 @@ paths:
           content:
             text/plain:
               schema: { $ref: "#/components/schemas/Error" }
+  /v1/views/{view}:
+    get:
+      operationId: getView
+      tags: [usage]
+      summary: A series a dashboard draws
+      description: |
+        One view of the machines the view token sees. `efficiency` is the
+        score, list-price dollars per active hour over the seven days up
+        to each point, with its three causes (requests per active hour,
+        context tokens per request, dollars per million context tokens),
+        its dollars by origin, and what each step spent. `models` is each
+        model's dollars per active hour. `changes` is every setup change
+        (a skill, hook, tool, tool server, instruction file, or the
+        harness added, changed, or gone) the machines' sessions show.
+        `drawdown` is each subscription quota pool's used percent, naming
+        no account. Points fall on each step boundary in the board's zone
+        and at `to`. An answer is reused for a minute. Answered on the API
+        port. Only served when the agents collector is on.
+      security:
+        - viewToken: []
+      parameters:
+        - name: view
+          in: path
+          required: true
+          schema: { type: string, enum: [efficiency, models, changes, drawdown] }
+        - name: from
+          in: query
+          description: RFC 3339 or Unix milliseconds. Thirty days before `to` when left out.
+          schema: { type: string }
+        - name: to
+          in: query
+          description: RFC 3339 or Unix milliseconds, at most now. Now when left out.
+          schema: { type: string }
+        - name: step
+          in: query
+          schema: { type: string, enum: [day, hour], default: day }
+      responses:
+        "200":
+          description: The view's rows, oldest first.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { type: array, items: { $ref: "#/components/schemas/Score" } }
+                  - { type: array, items: { $ref: "#/components/schemas/ModelScore" } }
+                  - { type: array, items: { $ref: "#/components/schemas/SetupChange" } }
+                  - { type: array, items: { $ref: "#/components/schemas/Drawn" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnknownToken" }
+        "404":
+          description: No such view.
+          content:
+            text/plain:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/Failed" }
   /v1/machine/headroom:
     get:
       operationId: getMachineHeadroom
@@ -412,6 +469,10 @@ components:
       type: http
       scheme: bearer
       description: A machine's shipping token. Tally keeps only its SHA-256 and knows the machine by it.
+    viewToken:
+      type: http
+      scheme: bearer
+      description: A dashboard's view token. Tally keeps only its SHA-256 and the machines it sees (VIEW_TOKENS).
   parameters:
     Zone:
       name: tz
@@ -826,6 +887,61 @@ components:
         failed: { type: integer }
         last_run: { type: string, format: date-time }
         last_success: { type: string, format: date-time }
+    Score:
+      type: object
+      required: [time, score, requests_per_hour, context_per_request, dollars_per_million, lead, subagent, delegated, active_hours, cost, step]
+      properties:
+        time: { type: string, format: date-time }
+        score: { type: [number, "null"], description: Dollars per active hour; null with no active hours. }
+        requests_per_hour: { type: [number, "null"] }
+        context_per_request: { type: [number, "null"] }
+        dollars_per_million: { type: [number, "null"] }
+        lead: { type: [number, "null"] }
+        subagent: { type: [number, "null"] }
+        delegated: { type: [number, "null"] }
+        active_hours: { type: number }
+        cost: { type: number }
+        step: { $ref: "#/components/schemas/Spent" }
+    Spent:
+      type: object
+      required: [active_hours, cost, requests, input, cache_write, cache_read, output]
+      properties:
+        active_hours: { type: number }
+        cost: { type: number }
+        requests: { type: integer }
+        input: { type: integer }
+        cache_write: { type: integer }
+        cache_read: { type: integer }
+        output: { type: integer }
+    ModelScore:
+      type: object
+      required: [time, model, dollars]
+      properties:
+        time: { type: string, format: date-time }
+        model: { type: string }
+        dollars: { type: number, description: The model's dollars per active hour. }
+    SetupChange:
+      type: object
+      required: [time, machine, kind, name, change, tokens, delta, text]
+      properties:
+        time: { type: string, format: date-time }
+        machine: { type: string }
+        kind: { type: string, enum: [harness, system, tool, skill, instructions, hook, server] }
+        name: { type: string }
+        change: { type: string, enum: [added, changed, gone] }
+        tokens: { type: integer }
+        delta: { type: integer }
+        text: { type: string }
+    Drawn:
+      type: object
+      required: [time, provider, scope, window, accounts, used]
+      properties:
+        time: { type: string, format: date-time }
+        provider: { type: string }
+        scope: { type: string }
+        window: { type: string }
+        accounts: { type: integer }
+        used: { type: number, description: The pool's used percent, each account an equal share. }
     Tokens:
       type: object
       description: Token counts by kind. A count left out of a post is zero; a report carries every one.
@@ -1204,6 +1320,27 @@ components:
               minute: { type: string, format: date-time, description: A whole minute. }
               prompts: { type: integer, minimum: 0 }
               notices: { type: integer, minimum: 0 }
+        setups:
+          type: array
+          description: What a main session loaded as it began, by digest and size, never the text. An upsert by conversation; sessions that loaded the same things share one digest. Each part counts toward the record limit.
+          items:
+            type: object
+            required: [conversation, minute, digest, parts]
+            properties:
+              conversation: { type: string, minLength: 1, maxLength: 200 }
+              minute: { type: string, format: date-time, description: A whole minute. }
+              digest: { type: string, minLength: 1, maxLength: 64, description: A digest of every part. }
+              parts:
+                type: array
+                maxItems: 1000
+                items:
+                  type: object
+                  required: [kind, name, digest, tokens]
+                  properties:
+                    kind: { type: string, enum: [harness, system, tool, skill, instructions, hook, server] }
+                    name: { type: string, minLength: 1, maxLength: 200 }
+                    digest: { type: string, maxLength: 64 }
+                    tokens: { type: integer, minimum: 0, description: About what the part takes in every request. }
         installed:
           type: object
           description: Every plugin the machine has installed, whole, replacing what it said before. Left out, it says nothing; with no plugins, it has none.
