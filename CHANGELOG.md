@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.14.0](https://github.com/orchard-suite/tally/compare/v1.13.1...v1.14.0) (2026-12-03)
+
+### Features
+
+* **tally:** score each step on its own ([6f6043a](https://github.com/orchard-suite/tally/commit/6f6043a0b93acdec5bf85b616e397d4510fb5af5))
+
 ## [1.13.1](https://github.com/orchard-suite/tally/compare/v1.13.0...v1.13.1) (2026-12-03)
 
 ### Bug Fixes
