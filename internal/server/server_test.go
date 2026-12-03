@@ -421,3 +421,24 @@ func TestARunIsPricedForItsMachineAndRolledUp(t *testing.T) {
 		t.Fatalf("the detail role sees an agent's host: %+v", rep.Agents)
 	}
 }
+
+// A deploy waits for the new release by reading the health check's version.
+func TestHealthNamesTheVersion(t *testing.T) {
+	api := httptest.NewServer(newServer(t, "Viewer").API())
+	defer api.Close()
+	res, err := http.Get(api.URL + "/healthz")
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("healthz: %v %v", res, err)
+	}
+	defer res.Body.Close()
+	var got struct {
+		OK      bool   `json:"ok"`
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.OK || got.Version != "test" {
+		t.Fatalf("healthz = %+v, want ok and version test", got)
+	}
+}

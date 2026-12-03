@@ -167,8 +167,12 @@ func (s *Server) Session() http.Handler {
 // headroom a machine's agents have, each let in by its own bearer token.
 func (s *Server) API() http.Handler {
 	mux := http.NewServeMux()
+	// The version lets a deploy wait until the new release answers.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Write([]byte("ok\n"))
+		writeJSON(w, struct {
+			OK      bool   `json:"ok"`
+			Version string `json:"version"`
+		}{true, s.cfg.Version})
 	})
 	if s.cfg.Agents != nil {
 		mux.HandleFunc("POST /v1/usage", s.cfg.Agents.Ingest)
