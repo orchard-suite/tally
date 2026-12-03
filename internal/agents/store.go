@@ -77,6 +77,28 @@ CREATE TABLE IF NOT EXISTS uses (
   PRIMARY KEY (machine, conversation, model, minute, kind, name)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS uses_minute ON uses(minute);
+CREATE TABLE IF NOT EXISTS skill_tokens (
+  machine        TEXT NOT NULL,
+  conversation   TEXT NOT NULL,
+  model          TEXT NOT NULL,
+  minute         INTEGER NOT NULL,
+  skill          TEXT NOT NULL,
+  requests       INTEGER NOT NULL,
+  input          INTEGER NOT NULL,
+  cache_write_5m INTEGER NOT NULL,
+  cache_write_1h INTEGER NOT NULL,
+  cache_read     INTEGER NOT NULL,
+  output         INTEGER NOT NULL,
+  PRIMARY KEY (machine, conversation, model, minute, skill)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS skill_tokens_minute ON skill_tokens(minute);
+CREATE TABLE IF NOT EXISTS listings (
+  machine TEXT NOT NULL,
+  plugin  TEXT NOT NULL,
+  skill   TEXT NOT NULL,
+  tokens  INTEGER NOT NULL,
+  PRIMARY KEY (machine, plugin, skill)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS turns (
   machine      TEXT NOT NULL,
   conversation TEXT NOT NULL,
@@ -143,6 +165,18 @@ func (s *Store) Apply(ctx context.Context, machine string, b Batch, now time.Tim
 			}
 		}
 	}
+	if len(b.SkillTokens) > 0 {
+		st, err := tx.PrepareContext(ctx, `INSERT OR REPLACE INTO skill_tokens (machine, conversation, model, minute, skill, requests, input, cache_write_5m, cache_write_1h, cache_read, output) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		for _, k := range b.SkillTokens {
+			if _, err := st.ExecContext(ctx, machine, k.Conversation, k.Model, k.Minute.Unix(), k.Skill, k.Requests, k.Input, k.CacheWrite5m, k.CacheWrite1h, k.CacheRead, k.Output); err != nil {
+				return err
+			}
+		}
+	}
 	if len(b.Turns) > 0 {
 		st, err := tx.PrepareContext(ctx, `INSERT OR REPLACE INTO turns (machine, conversation, minute, prompts, notices) VALUES (?, ?, ?, ?, ?)`)
 		if err != nil {
@@ -157,12 +191,19 @@ func (s *Store) Apply(ctx context.Context, machine string, b Batch, now time.Tim
 	}
 	if b.Installed != nil {
 		// The whole list: what the machine no longer has goes with the rest.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM installed WHERE machine = ?`, machine); err != nil {
-			return err
+		for _, table := range []string{"installed", "listings"} {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE machine = ?`, machine); err != nil {
+				return err
+			}
 		}
 		for _, p := range b.Installed.Plugins {
 			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO installed (machine, name, marketplace, version) VALUES (?, ?, ?, ?)`, machine, p.Name, p.Marketplace, p.Version); err != nil {
 				return err
+			}
+			for _, l := range p.Skills {
+				if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO listings (machine, plugin, skill, tokens) VALUES (?, ?, ?, ?)`, machine, p.Name, l.Name, l.Tokens); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -183,7 +224,7 @@ func (s *Store) Withdraw(ctx context.Context, machine string) (int64, error) {
 	}
 	defer tx.Rollback()
 	var buckets int64
-	for _, table := range []string{"usage", "uses", "turns", "installed", "conversations", "works", "machines"} {
+	for _, table := range []string{"usage", "uses", "skill_tokens", "turns", "installed", "listings", "conversations", "works", "machines"} {
 		res, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE machine = ?`, machine)
 		if err != nil {
 			return 0, err
@@ -457,4 +498,94 @@ func reach(rows []UseRow, of func(Use) string) map[string]Reach {
 		out[k] = Reach{Count: n, Machines: int64(len(machines[k]))}
 	}
 	return out
+}
+
+// SkillDay is one skill's tokens of one model on one day: the replies it
+// drove, summed over every conversation and machine.
+type SkillDay struct {
+	Skill string
+	Model string
+	Day   time.Time
+	Tokens
+}
+
+// SkillDays are the tokens each skill drove from from up to to, by model and
+// day, so each day is priced at its own rate.
+func (s *Store) SkillDays(ctx context.Context, from, to time.Time) ([]SkillDay, error) {
+	r, err := s.db.QueryContext(ctx, `
+SELECT skill, model, (minute / 86400) * 86400, sum(requests), sum(input), sum(cache_write_5m), sum(cache_write_1h), sum(cache_read), sum(output)
+FROM skill_tokens
+WHERE minute >= ? AND minute < ?
+GROUP BY 1, 2, 3`, from.Unix(), to.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	var out []SkillDay
+	for r.Next() {
+		var x SkillDay
+		var day int64
+		if err := r.Scan(&x.Skill, &x.Model, &day, &x.Requests, &x.Input, &x.CacheWrite5m, &x.CacheWrite1h, &x.CacheRead, &x.Output); err != nil {
+			return nil, err
+		}
+		x.Day = time.Unix(day, 0).UTC()
+		out = append(out, x)
+	}
+	return out, r.Err()
+}
+
+// ListingTokens are the tokens each plugin skill's listing takes, by
+// <plugin>:<skill>, the most any machine that posted since since says: a
+// machine on an older release says less or more until it updates.
+func (s *Store) ListingTokens(ctx context.Context, since time.Time) (map[string]int64, error) {
+	r, err := s.db.QueryContext(ctx, `SELECT l.plugin, l.skill, max(l.tokens) FROM listings l JOIN machines m ON m.machine = l.machine WHERE m.last_post >= ? GROUP BY 1, 2`, since.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	out := map[string]int64{}
+	for r.Next() {
+		var plugin, skill string
+		var n int64
+		if err := r.Scan(&plugin, &skill, &n); err != nil {
+			return nil, err
+		}
+		out[plugin+":"+skill] = n
+	}
+	return out, r.Err()
+}
+
+// PluginRequests is how many requests the machines that have one plugin
+// installed made with one model on one day: every one of them carried the
+// plugin's listings.
+type PluginRequests struct {
+	Plugin   string
+	Model    string
+	Day      time.Time
+	Requests int64
+}
+
+// PluginRequestDays are each plugin's requests from from up to to, by model
+// and day, on the machines that have it installed now.
+func (s *Store) PluginRequestDays(ctx context.Context, from, to time.Time) ([]PluginRequests, error) {
+	r, err := s.db.QueryContext(ctx, `
+SELECT i.name, u.model, (u.minute / 86400) * 86400, sum(u.requests)
+FROM usage u JOIN (SELECT DISTINCT machine, name FROM installed) i ON i.machine = u.machine
+WHERE u.minute >= ? AND u.minute < ?
+GROUP BY 1, 2, 3`, from.Unix(), to.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	var out []PluginRequests
+	for r.Next() {
+		var x PluginRequests
+		var day int64
+		if err := r.Scan(&x.Plugin, &x.Model, &day, &x.Requests); err != nil {
+			return nil, err
+		}
+		x.Day = time.Unix(day, 0).UTC()
+		out = append(out, x)
+	}
+	return out, r.Err()
 }

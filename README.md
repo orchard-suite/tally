@@ -63,7 +63,10 @@ Code's thread tree (`~/.t3/userdata/statev2.sqlite`, read-only) and posts,
 every minute, what changed: each conversation's tokens by model and minute, which work it
 belongs to, whether it is the lead or a child, and what it used: each skill
 an agent loaded, each slash command a person typed, and each tool an agent
-called, by name and count; and each minute's turns, the lines that started
+called, by name and count; the tokens of the replies each skill drove, as
+Claude Code marks each reply with the skill loaded when it was made; the
+skills and commands each installed plugin lists to the agent, with the
+tokens each listing takes; and each minute's turns, the lines that started
 an agent's work: prompts, from the person or the lead agent that started
 it, and notices, from a system or a program (a background task done,
 another session's message, a `claude -p` script). It sends ids, titles,
@@ -333,15 +336,21 @@ the `uses` writer writes, every `CATALOG_INTERVAL`, how much each plugin and
 each plugin skill was used over the last 30 days onto its entity:
 `uses_30d` (times used), `computers_30d` (on how many shipping machines),
 `installed_computers` (on how many machines that still ship it is
-installed), and `usage_updated`. `ORRERY_USES` names the blueprints and how each keys
+installed), `usage_updated`, and what it cost: `cost_30d`, in cents, is
+`driven_cost_30d` (the replies agents made while the skill was loaded) and
+`listing_cost_30d` (its name and description, which ride in every request
+on a machine that has the plugin, used or not, priced as cache reads), and
+`listing_tokens` is what the listing takes in one request. A plugin's cost
+is its skills' together. Every day is priced at its own rates. `ORRERY_USES` names the blueprints and how each keys
 an entity, such as
 `agent_plugin=claude-code/{plugin},agent_skill=claude-code/{plugin}/{skill}`.
 A plugin's use is every use of its skills, commands, and MCP tools; a
-skill's is the times an agent loaded it and a person typed it. It offers the
-three fields on each blueprint first, then writes every entity of the
+skill's is the times an agent loaded it and a person typed it. It offers its
+fields on each blueprint first, then writes every entity of the
 template's shape the hub has, in enrich mode as the scope `tally-uses`: one
 nothing used reads zero, and an entity of another shape is left alone.
-`GET /v1/agents/uses?days=30` lists every skill, command, and tool used, and
+`GET /v1/agents/uses?days=30` lists every skill, command, and tool used,
+with each skill's and each plugin's cost, and
 `tally.agents.uses` counts this month's by kind, plugin, and name.
 Each hub request is counted in `tally.upstream.requests` with
 `upstream="orrery"`, and each round in `tally.collector.run` with

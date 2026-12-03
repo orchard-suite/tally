@@ -111,8 +111,10 @@ paths:
       description: |
         Over the last `days`, each skill an agent loaded, each slash command
         a person typed, and each tool an agent called, most used first, with
-        how many conversations and machines used it. It names what was used
-        and never who, or what it was asked.
+        how many conversations and machines used it. Beside them, what each
+        skill cost, by its name as the agent calls it, and what each
+        plugin's skills cost together. It names what was used and never
+        who, or what it was asked.
       security:
         - frontDoor: []
       parameters:
@@ -128,12 +130,20 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [days, uses]
+                required: [days, uses, skills, plugins]
                 properties:
                   days: { type: integer }
                   uses:
                     type: array
                     items: { $ref: "#/components/schemas/Use" }
+                  skills:
+                    type: object
+                    description: Each skill's cost, by <plugin>:<skill>, or its bare name for one of no plugin.
+                    additionalProperties: { $ref: "#/components/schemas/SkillCost" }
+                  plugins:
+                    type: object
+                    description: Each plugin's skills' cost together, by plugin.
+                    additionalProperties: { $ref: "#/components/schemas/SkillCost" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/SignedOut" }
         "403": { $ref: "#/components/responses/NotYours" }
@@ -681,6 +691,19 @@ components:
         savings_per_year: { type: number, description: "What Advisor says the change saves a year, in dollars." }
         change: { type: string, enum: [shrink, burstable, family, shutdown], description: "Advisor's kind of change: a smaller size in the same family, a step down to burstable, a move to another family, or a shutdown." }
         decide: { type: boolean, description: "The deployment does not count this kind of change (ADVISOR_COUNT); it waits on a person's decision." }
+    SkillCost:
+      type: object
+      description: |
+        What a skill cost over the span, in two parts. Driven is the replies
+        agents made while it was loaded, as each agent attributes them.
+        Listing is its name and description, which ride in every request on
+        a machine that has its plugin, priced as cache reads.
+      required: [driven_tokens, driven_cost, listing_tokens, listing_cost]
+      properties:
+        driven_tokens: { type: integer, description: Every token of the replies it drove. }
+        driven_cost: { type: number, description: What those replies cost, in USD. }
+        listing_tokens: { type: integer, description: The tokens its listing takes in one request. }
+        listing_cost: { type: number, description: What its listing cost over the span, in USD. }
     Use:
       type: object
       required: [kind, name, count, conversations, machines]

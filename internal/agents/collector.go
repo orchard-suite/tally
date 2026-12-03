@@ -551,6 +551,26 @@ func (c *Collector) InstalledOn(ctx context.Context, since time.Time) (map[strin
 	return c.store.InstalledOn(ctx, since)
 }
 
+// SkillCosts are what each skill and each plugin's skills cost from from up
+// to to, at the prices last read: the replies each drove, and each listing
+// in every request of a machine that posted since since and has its plugin.
+func (c *Collector) SkillCosts(ctx context.Context, from, to, since time.Time) (skills, plugins map[string]SkillCost, err error) {
+	days, err := c.store.SkillDays(ctx, from, to)
+	if err != nil {
+		return nil, nil, err
+	}
+	listings, err := c.store.ListingTokens(ctx, since)
+	if err != nil {
+		return nil, nil, err
+	}
+	requests, err := c.store.PluginRequestDays(ctx, from, to)
+	if err != nil {
+		return nil, nil, err
+	}
+	skills, plugins = SkillCosts(days, listings, requests, c.Prices())
+	return skills, plugins, nil
+}
+
 // UseRows are each machine's uses from from up to to.
 func (c *Collector) UseRows(ctx context.Context, from, to time.Time) ([]UseRow, error) {
 	return c.store.UseRows(ctx, from, to)

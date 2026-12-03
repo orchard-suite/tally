@@ -292,7 +292,8 @@ func (s *Server) sees(r *http.Request) (users, works bool) {
 
 // agentUses is GET /v1/agents/uses?days=30: the skills, commands, and tools
 // agents used over the last days (30 unless days says 1 to 90), with how
-// many conversations and machines used each. It names what was used and
+// many conversations and machines used each, and what each skill and each
+// plugin's skills cost. It names what was used and
 // never who, so every tier sees it.
 func (s *Server) agentUses(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Agents == nil {
@@ -318,7 +319,14 @@ func (s *Server) agentUses(w http.ResponseWriter, r *http.Request) {
 	if uses == nil {
 		uses = []agents.UseSum{}
 	}
-	writeJSON(w, map[string]any{"days": days, "uses": uses})
+	from := to.AddDate(0, 0, -days)
+	skills, plugins, err := s.cfg.Agents.SkillCosts(r.Context(), from, to, from)
+	if err != nil {
+		s.log.ErrorContext(r.Context(), "skill costs failed", "error", err)
+		http.Error(w, "uses failed", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"days": days, "uses": uses, "skills": skills, "plugins": plugins})
 }
 
 // agentDays is GET /v1/agents/days?from=2006-01-02&to=2006-01-02&tz=Area/City:

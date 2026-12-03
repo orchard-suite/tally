@@ -33,7 +33,9 @@ func TestUsesEntitiesWriteEveryExistingEntityAndZeroForUnused(t *testing.T) {
 	}
 	got := map[string]map[string]any{}
 	installed := map[string]int64{"orrery": 3, "orr": 9, "elsewhere": 1}
-	for _, e := range UsesEntities(targets, rows, installed, existing, time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)) {
+	skillCosts := map[string]agents.SkillCost{"orrery:orrery-model": {DrivenCost: 1.234, ListingCost: 0.5, ListingTokens: 170}, "report": {DrivenCost: 9}}
+	pluginCosts := map[string]agents.SkillCost{"orrery": {DrivenCost: 1.234, ListingCost: 0.8, ListingTokens: 300}}
+	for _, e := range UsesEntities(targets, rows, installed, skillCosts, pluginCosts, existing, time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)) {
 		got[e.Blueprint+"/"+e.Key] = e.Fields
 	}
 	if len(got) != 4 {
@@ -59,6 +61,17 @@ func TestUsesEntitiesWriteEveryExistingEntityAndZeroForUnused(t *testing.T) {
 	check("agent_plugin/claude-code/vantage", 0, 0)
 	check("agent_skill/claude-code/orrery/orrery-model", 2, 1)
 	check("agent_skill/claude-code/orrery/orrery-catalog", 0, 0)
+	// Cost is in cents, both parts and each, beside the listing's tokens; one nothing cost is zero.
+	costs := func(id string, total, driven, listing, tokens int64) {
+		t.Helper()
+		f := got[id]
+		if f[SkillCostField] != total || f[DrivenCostField] != driven || f[ListingCostField] != listing || f[ListingTokensField] != tokens {
+			t.Errorf("%s: %v, want %d = %d + %d cents and %d tokens", id, f, total, driven, listing, tokens)
+		}
+	}
+	costs("agent_skill/claude-code/orrery/orrery-model", 173, 123, 50, 170)
+	costs("agent_plugin/claude-code/orrery", 203, 123, 80, 300)
+	costs("agent_skill/claude-code/orrery/orrery-catalog", 0, 0, 0, 0)
 }
 
 func TestUsesBlueprintsAreOffersTheHubTakes(t *testing.T) {
@@ -71,8 +84,8 @@ func TestUsesBlueprintsAreOffersTheHubTakes(t *testing.T) {
 			t.Errorf("an offer names a title, or the hub refuses it: %v", b["id"])
 		}
 		fields, _ := b["fields"].(map[string]any)
-		if len(fields) != 4 {
-			t.Errorf("%v offers the usage fields and the installs: %v", b["id"], fields)
+		if len(fields) != 8 {
+			t.Errorf("%v offers the usage fields, the installs, and the costs: %v", b["id"], fields)
 		}
 	}
 }

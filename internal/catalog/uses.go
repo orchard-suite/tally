@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -21,6 +22,12 @@ const (
 	UsedField      = "usage_updated"
 	// InstalledField is on how many computers the plugin is installed.
 	InstalledField = "installed_computers"
+	// The cost fields: what it cost in the window, in cents, both parts and
+	// each, and the tokens its listing takes in every request.
+	SkillCostField     = "cost_30d"
+	DrivenCostField    = "driven_cost_30d"
+	ListingCostField   = "listing_cost_30d"
+	ListingTokensField = "listing_tokens"
 	// UsesScope is the scope of the uses writer's runs on the hub.
 	UsesScope = "tally-uses"
 	// UsesWindow is the span the counts cover.
@@ -85,15 +92,22 @@ func UsesBlueprints(targets []Target) []orrery.Blueprint {
 			// existing blueprint has.
 			"title": t.Blueprint,
 			"fields": map[string]any{
-				UsesField:      map[string]any{"type": "number", "title": "Uses (30 days)", "description": "How many times agents used this " + what + " in the last 30 days: loaded by an agent, typed by a person, or called. Counted by tally from the transcripts on each computer that ships to it."},
-				ComputersField: map[string]any{"type": "number", "title": "Computers (30 days)", "description": "On how many computers this " + what + " was used in the last 30 days, of the computers that ship to tally."},
-				InstalledField: map[string]any{"type": "number", "title": "Installed on (computers)", "description": "On how many computers this " + installedWhat(t) + " is installed now, of the computers that shipped to tally in the last 30 days. Read from each computer's own record of installed plugins."},
-				UsedField:      map[string]any{"type": "datetime", "title": "Usage updated", "description": "When tally last wrote the usage."},
+				UsesField:          map[string]any{"type": "number", "title": "Uses (30 days)", "description": "How many times agents used this " + what + " in the last 30 days: loaded by an agent, typed by a person, or called. Counted by tally from the transcripts on each computer that ships to it."},
+				ComputersField:     map[string]any{"type": "number", "title": "Computers (30 days)", "description": "On how many computers this " + what + " was used in the last 30 days, of the computers that ship to tally."},
+				InstalledField:     map[string]any{"type": "number", "title": "Installed on (computers)", "description": "On how many computers this " + installedWhat(t) + " is installed now, of the computers that shipped to tally in the last 30 days. Read from each computer's own record of installed plugins."},
+				UsedField:          map[string]any{"type": "datetime", "title": "Usage updated", "description": "When tally last wrote the usage."},
+				SkillCostField:     map[string]any{"type": "number", "format": cents, "title": "Cost (30 days)", "description": "What this " + what + " cost in the last 30 days: the replies it drove and its listing in every request, priced by tally at each day's rates."},
+				DrivenCostField:    map[string]any{"type": "number", "format": cents, "title": "Work cost (30 days)", "description": "What the replies agents made while this " + what + " was loaded cost in the last 30 days, as each agent attributes its replies."},
+				ListingCostField:   map[string]any{"type": "number", "format": cents, "title": "Listing cost (30 days)", "description": "What the listing of this " + what + " cost in the last 30 days: its names and descriptions ride in every request on a computer that has the plugin, used or not. Priced as cache reads."},
+				ListingTokensField: map[string]any{"type": "number", "title": "Listing tokens", "description": "The tokens the listing of this " + what + " takes in every request, at three characters a token, as Claude Code counts a session's context."},
 			},
 		})
 	}
 	return out
 }
+
+// cents is how a cost field holds money: whole US cents.
+var cents = map[string]any{"kind": "currency", "currency": "USD", "minor": true}
 
 func installedWhat(t Target) string {
 	if t.Skill() {
@@ -105,18 +119,25 @@ func installedWhat(t Target) string {
 // UsesEntities shapes the counts into enrich writes, one per entity of a
 // target's shape the hub already has. An entity nothing used in the window
 // is written as zero, so a count never outlives its use.
-func UsesEntities(targets []Target, rows []agents.UseRow, installed map[string]int64, existing map[string][]string, at time.Time) []orrery.Entity {
+func UsesEntities(targets []Target, rows []agents.UseRow, installed map[string]int64, skillCosts, pluginCosts map[string]agents.SkillCost, existing map[string][]string, at time.Time) []orrery.Entity {
 	plugins, skills := agents.Plugins(rows), agents.Skills(rows)
 	updated := at.UTC().Format(time.RFC3339)
 	var out []orrery.Entity
 	for _, t := range targets {
 		reach := map[string]agents.Reach{}
-		from := plugins
+		cost := map[string]agents.SkillCost{}
+		from, costs := plugins, pluginCosts
 		if t.Skill() {
-			from = skills
+			from, costs = skills, skillCosts
 		}
 		for name, r := range from {
 			reach[t.KeyOf(name)] = r
+		}
+		for name, c := range costs {
+			if t.Skill() && !strings.Contains(name, ":") {
+				continue
+			}
+			cost[t.KeyOf(name)] = c
 		}
 		// A plugin's key by its name; a skill's entities take their plugin's.
 		installedOn := map[string]int64{}
@@ -131,15 +152,20 @@ func UsesEntities(targets []Target, rows []agents.UseRow, installed map[string]i
 			if !t.Keys(key) {
 				continue
 			}
-			r := reach[key]
-			out = append(out, orrery.Entity{Blueprint: t.Blueprint, Key: key, Fields: map[string]any{UsesField: r.Count, ComputersField: r.Machines, InstalledField: installedOn[key], UsedField: updated}})
+			r, c := reach[key], cost[key]
+			out = append(out, orrery.Entity{Blueprint: t.Blueprint, Key: key, Fields: map[string]any{
+				UsesField: r.Count, ComputersField: r.Machines, InstalledField: installedOn[key], UsedField: updated,
+				SkillCostField: inCents(c.Cost()), DrivenCostField: inCents(c.DrivenCost), ListingCostField: inCents(c.ListingCost), ListingTokensField: c.ListingTokens,
+			}})
 		}
 	}
 	return out
 }
 
-// UsesWriter writes each plugin's and skill's use onto its entity in the
-// hub, run like a collector.
+func inCents(dollars float64) int64 { return int64(math.Round(dollars * 100)) }
+
+// UsesWriter writes each plugin's and skill's use and cost onto its entity
+// in the hub, run like a collector.
 type UsesWriter struct {
 	hub      *orrery.Client
 	reader   *orrery.Client
@@ -224,7 +250,11 @@ func (w *UsesWriter) Round(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("installed: %w", err)
 	}
-	entities := UsesEntities(w.targets, rows, installed, existing, now)
+	skillCosts, pluginCosts, err := w.agents.SkillCosts(ctx, now.Add(-UsesWindow), now.Add(time.Minute), now.Add(-UsesWindow))
+	if err != nil {
+		return fmt.Errorf("skill costs: %w", err)
+	}
+	entities := UsesEntities(w.targets, rows, installed, skillCosts, pluginCosts, existing, now)
 	if len(entities) == 0 {
 		w.log.InfoContext(ctx, "uses written", "entities", 0, "reason", "the hub has none of the target blueprints' entities")
 		return nil

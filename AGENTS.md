@@ -81,6 +81,9 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   Claude Code conversation used (`agents.Use`): a tool call once by its id,
   a skill a `Skill` call loads, and a slash command a person typed once by
   its line, under the model of the conversation's newest reply. It counts
+  the tokens of the replies each skill drove (`agents.SkillTokens`), by
+  the skill Claude Code marks a reply with (`attributionSkill`), posted
+  where the replies go and nowhere else; and
   the turns that started a conversation's work (`agents.Turn`), each once by
   its line's id: a prompt, from the person or the lead agent, or a notice,
   from a system or a program (`promptSource` system, an `sdk-cli` session,
@@ -97,8 +100,10 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   plugin's use (`Use.Plugin`), posted bare under a digest of its
   conversation's id (`agents.Bare`) with no conversation or work beside it,
   and the plugins the machine has installed (`plugins.go`, read from Claude
-  Code's own record: name, marketplace, and version), said whole whenever
-  the list changes. A use of no plugin stays with its replies. A place kept
+  Code's own record: name, marketplace, version, and from the newest
+  install's folder each skill and command it lists, with its listing's
+  tokens at three characters a token), said whole whenever the list
+  changes. A use of no plugin stays with its replies. A place kept
   under earlier rules is read again (`stateVersion`, `reread`): every
   transcript written to within `Reread`, so a change to what is posted
   fills in the window a count covers. Claude Code's
@@ -135,7 +140,9 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   set. It runs as the collector `catalog`. Every write is enrich mode
   (`EnrichOnly`): tally never creates, owns, or keeps alive a namespace. A
   round whose inputs are stale (`Stale`) writes nothing. `uses.go` is the
-  second writer, `uses`: each plugin's and plugin skill's use over 30 days
+  second writer, `uses`: each plugin's and plugin skill's use and cost
+  (`agents.SkillCosts`: the replies it drove and its listing in every
+  request of a machine that has the plugin) over 30 days
   onto the entities `ORRERY_USES` names, listed with the read token and
   written in enrich mode, beside `installed_computers`: on how many
   machines that still ship the plugin is installed, a skill taking its

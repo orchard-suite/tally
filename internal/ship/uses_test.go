@@ -109,3 +109,37 @@ func TestChangesOffTheRouteSendOnlyAPluginsUseAndBare(t *testing.T) {
 		t.Fatalf("the batch is one tally takes: %v", err)
 	}
 }
+
+func TestReadCountsTheTokensEachSkillDroveOnce(t *testing.T) {
+	lines := `{"type":"assistant","timestamp":"2026-11-15T10:00:30Z","requestId":"r1","attributionSkill":"orrery:orrery-model","attributionPlugin":"orrery","message":{"id":"m1","model":"claude-opus-5-5","content":[{"type":"text","text":"a"}],"usage":{"input_tokens":10,"cache_read_input_tokens":100,"output_tokens":5}}}
+{"type":"assistant","timestamp":"2026-11-15T10:00:30Z","requestId":"r1","attributionSkill":"orrery:orrery-model","attributionPlugin":"orrery","message":{"id":"m1","model":"claude-opus-5-5","content":[{"type":"text","text":"b"}],"usage":{"input_tokens":10,"cache_read_input_tokens":100,"output_tokens":5}}}
+{"type":"assistant","timestamp":"2026-11-15T10:00:50Z","requestId":"r2","attributionSkill":"report","message":{"id":"m2","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":1,"output_tokens":2}}}
+{"type":"assistant","timestamp":"2026-11-15T10:01:10Z","requestId":"r3","message":{"id":"m3","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":7,"output_tokens":7}}}
+`
+	c := NewConv()
+	var info Info
+	seen := map[uint64]bool{}
+	claim := func(k uint64) bool {
+		if seen[k] {
+			return false
+		}
+		seen[k] = true
+		return true
+	}
+	if _, err := Read(strings.NewReader(lines), c, &info, claim); err != nil {
+		t.Fatal(err)
+	}
+	m0 := minute("2026-11-15T10:00:00Z").Unix()
+	want := map[SkillKey]agents.Tokens{
+		{Model: "claude-opus-5-5", Skill: "orrery:orrery-model", Minute: m0}: {Requests: 1, Input: 10, CacheRead: 100, Output: 5},
+		{Model: "claude-opus-5-5", Skill: "report", Minute: m0}:              {Requests: 1, Input: 1, Output: 2},
+	}
+	if len(c.Skills) != len(want) || len(c.DirtySkills) != len(want) {
+		t.Fatalf("a reply no skill drove is in none, and a reply written per block counts once: %+v", c.Skills)
+	}
+	for k, v := range want {
+		if c.Skills[k] != v {
+			t.Errorf("%+v = %+v, want %+v", k, c.Skills[k], v)
+		}
+	}
+}

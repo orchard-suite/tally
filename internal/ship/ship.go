@@ -208,7 +208,7 @@ func (s *Shipper) Round(ctx context.Context) error {
 		batch.Installed = &installed
 		marks[installedMark] = h
 	}
-	n := len(batch.Works) + len(batch.Conversations) + len(batch.Buckets) + len(batch.Uses) + len(batch.Turns)
+	n := len(batch.Works) + len(batch.Conversations) + len(batch.Buckets) + len(batch.Uses) + len(batch.SkillTokens) + len(batch.Turns)
 	if batch.Installed != nil {
 		n++
 	}
@@ -222,6 +222,7 @@ func (s *Shipper) Round(ctx context.Context) error {
 	}
 	for id, c := range s.convs {
 		clear(c.Dirty)
+		clear(c.DirtySkills)
 		for k := range c.DirtyUses {
 			// A typed command waits for the conversation's first reply to
 			// name its model.
@@ -241,7 +242,7 @@ func (s *Shipper) Round(ctx context.Context) error {
 	if read == 0 && n == 0 && forgot == 0 {
 		return nil
 	}
-	s.log.Info("ship round done", "files_read", read, "works", len(batch.Works), "conversations", len(batch.Conversations), "buckets", len(batch.Buckets), "uses", len(batch.Uses), "turns", len(batch.Turns), "held_off_route", held, "active", len(s.convs), "forgot", forgot, "took_ms", time.Since(started).Milliseconds())
+	s.log.Info("ship round done", "files_read", read, "works", len(batch.Works), "conversations", len(batch.Conversations), "buckets", len(batch.Buckets), "uses", len(batch.Uses), "skill_tokens", len(batch.SkillTokens), "turns", len(batch.Turns), "held_off_route", held, "active", len(s.convs), "forgot", forgot, "took_ms", time.Since(started).Milliseconds())
 	return nil
 }
 
@@ -558,6 +559,12 @@ func (s *Shipper) changes(works []agents.Work, convs []agents.Conversation, rout
 			}
 			b.Uses = append(b.Uses, u)
 		}
+		// A skill's tokens go where their replies go, and only there.
+		for k := range c.DirtySkills {
+			if route.Allows(k.Model) {
+				b.SkillTokens = append(b.SkillTokens, agents.SkillTokens{Conversation: id, Model: k.Model, Minute: time.Unix(k.Minute, 0).UTC(), Skill: k.Skill, Tokens: c.Skills[k]})
+			}
+		}
 		// A turn goes where its conversation's replies go, and says only
 		// that work started.
 		if route.Host == "" || s.known[id].Routed {
@@ -629,6 +636,12 @@ func (s *Shipper) post(ctx context.Context, b agents.Batch) error {
 	}
 	for _, u := range b.Uses {
 		cur.Uses = append(cur.Uses, u)
+		if size++; size == agents.MaxRecords {
+			flush()
+		}
+	}
+	for _, k := range b.SkillTokens {
+		cur.SkillTokens = append(cur.SkillTokens, k)
 		if size++; size == agents.MaxRecords {
 			flush()
 		}
@@ -738,6 +751,7 @@ type savedConv struct {
 	Seen    []uint64      `json:"seen"`
 	Buckets []savedBucket `json:"buckets"`
 	Uses    []savedUse    `json:"uses,omitempty"`
+	Skills  []savedSkill  `json:"skills,omitempty"`
 	Turns   []savedTurn   `json:"turns,omitempty"`
 	Model   string        `json:"model,omitempty"`
 	Last    time.Time     `json:"last"`
@@ -746,6 +760,11 @@ type savedConv struct {
 type savedUse struct {
 	UseKey
 	Count int64 `json:"count"`
+}
+
+type savedSkill struct {
+	SkillKey
+	agents.Tokens
 }
 
 type savedTurn struct {
@@ -766,6 +785,9 @@ func (s *Shipper) save() error {
 		sc := savedConv{Last: c.Last, Model: c.Model}
 		for k, n := range c.Uses {
 			sc.Uses = append(sc.Uses, savedUse{UseKey: k, Count: n})
+		}
+		for k, t := range c.Skills {
+			sc.Skills = append(sc.Skills, savedSkill{SkillKey: k, Tokens: t})
 		}
 		for m, t := range c.Turns {
 			_, dirty := c.DirtyTurns[m]
@@ -820,6 +842,9 @@ func (s *Shipper) load() error {
 		for _, su := range sc.Uses {
 			c.Uses[su.UseKey] = su.Count
 		}
+		for _, sk := range sc.Skills {
+			c.Skills[sk.SkillKey] = sk.Tokens
+		}
 		for _, st := range sc.Turns {
 			c.Turns[st.Minute] = st.Turns
 			if st.Dirty {
@@ -843,7 +868,7 @@ func (s *Shipper) load() error {
 
 // stateVersion counts the rules a shipper posts under. A place kept under
 // earlier rules is read again where the new ones post more.
-const stateVersion = 3
+const stateVersion = 4
 
 // installedMark is where the shipper remembers the installed plugins tally
 // last took.
@@ -854,12 +879,13 @@ const installedMark = "installed"
 const Reread = 31 * 24 * time.Hour
 
 // reread makes the next round read again every Claude Code transcript and
-// Ion conversation written to within Reread, and post again every use an
-// active conversation holds: version 2 posts a plugin's use off the route,
-// which earlier rules counted and kept, and version 3 posts turns, which
-// earlier rules did not read. A reply already claimed is not counted
-// twice. Every record is an upsert of a whole minute, so what tally
-// already took lands as it was.
+// Ion conversation written to within Reread, from the start: version 2
+// posts a plugin's use off the route, which earlier rules counted and kept;
+// version 3 posts turns, and version 4 the tokens each skill drove, which
+// earlier rules did not read. Every active conversation is built again from
+// its transcript, since one it holds has claimed replies whose skill it
+// never read; a reply is still counted once. Every record is an upsert of a
+// whole minute, so what tally already took lands as it was.
 func (s *Shipper) reread(now time.Time) {
 	n := 0
 	for path := range s.files {
@@ -873,10 +899,6 @@ func (s *Shipper) reread(now time.Time) {
 		delete(s.files, path)
 		n++
 	}
-	for _, c := range s.convs {
-		for k := range c.Uses {
-			c.DirtyUses[k] = struct{}{}
-		}
-	}
+	s.convs, s.owner = map[string]*Conv{}, map[uint64]string{}
 	s.log.Info("reading again under new rules", "transcripts", n, "version", stateVersion)
 }

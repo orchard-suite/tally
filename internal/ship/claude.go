@@ -67,6 +67,11 @@ type Conv struct {
 	Uses map[UseKey]int64
 	// DirtyUses are the uses changed since the last post.
 	DirtyUses map[UseKey]struct{}
+	// Skills are the tokens of the replies each skill drove, by model and
+	// minute.
+	Skills map[SkillKey]agents.Tokens
+	// DirtySkills are the skills' minutes changed since the last post.
+	DirtySkills map[SkillKey]struct{}
 	// Turns are what started its work, by minute.
 	Turns map[int64]Turns
 	// DirtyTurns are the minutes whose turns changed since the last post.
@@ -86,6 +91,13 @@ type UseKey struct {
 	Minute int64
 }
 
+// SkillKey is one skill's replies of one model in one minute.
+type SkillKey struct {
+	Model  string `json:"model"`
+	Skill  string `json:"skill"`
+	Minute int64  `json:"minute"`
+}
+
 // Turns are one minute's prompts and notices.
 type Turns struct {
 	Prompts int64 `json:"prompts,omitempty"`
@@ -101,6 +113,7 @@ type BucketKey struct {
 // NewConv is an empty conversation.
 func NewConv() *Conv {
 	return &Conv{Seen: map[uint64]struct{}{}, Buckets: map[BucketKey]agents.Tokens{}, Dirty: map[BucketKey]struct{}{}, Uses: map[UseKey]int64{}, DirtyUses: map[UseKey]struct{}{},
+		Skills: map[SkillKey]agents.Tokens{}, DirtySkills: map[SkillKey]struct{}{},
 		Turns: map[int64]Turns{}, DirtyTurns: map[int64]struct{}{}}
 }
 
@@ -134,7 +147,10 @@ type entry struct {
 	CWD          string    `json:"cwd"`
 	AITitle      string    `json:"aiTitle"`
 	CustomTitle  string    `json:"customTitle"`
-	Message      *struct {
+	// AttributionSkill is the skill the agent says drove a reply: the one
+	// loaded when it was made, as <plugin>:<skill> for a plugin's.
+	AttributionSkill string `json:"attributionSkill"`
+	Message          *struct {
 		ID    string `json:"id"`
 		Model string `json:"model"`
 		// Content is a reply's blocks, or a person's line as a string. Only
@@ -373,6 +389,13 @@ func count(e entry, c *Conv, claim Claim) {
 		t.CacheWrite5m = u.CacheCreation
 	}
 	add(c, key, m.Model, e.Timestamp, t)
+	if e.AttributionSkill != "" {
+		k := SkillKey{Model: m.Model, Skill: e.AttributionSkill, Minute: e.Timestamp.UTC().Truncate(time.Minute).Unix()}
+		st := c.Skills[k]
+		st.Add(t)
+		c.Skills[k] = st
+		c.DirtySkills[k] = struct{}{}
+	}
 }
 
 // add counts one reply's tokens into its model's minute.

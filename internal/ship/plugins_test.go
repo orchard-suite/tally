@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -27,7 +28,7 @@ func TestReadInstalledReadsNamesMarketplacesAndVersionsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []agents.InstalledPlugin{{Name: "orrery", Marketplace: "estate", Version: "1.3.0"}, {Name: "vantage", Marketplace: "estate", Version: "2.0.0"}}
-	if len(got.Plugins) != 2 || got.Plugins[0] != want[0] || got.Plugins[1] != want[1] {
+	if !reflect.DeepEqual(got.Plugins, want) {
 		t.Fatalf("one plugin a machine, its newest version, and none with no install: %+v", got.Plugins)
 	}
 	none, err := ReadInstalled(filepath.Join(t.TempDir(), "missing.json"))
@@ -68,9 +69,11 @@ func TestAPlaceKeptUnderEarlierRulesIsReadAgain(t *testing.T) {
 	if s.files[old].Offset != 3 || s.files["/elsewhere/ion.jsonl"].Size != 9 {
 		t.Errorf("an old transcript and another agent's file keep their place: %+v", s.files)
 	}
-	if len(s.convs["claude:a"].DirtyUses) != 1 {
-		t.Error("an active conversation posts its uses again")
+	if _, held := s.convs["claude:a"]; held {
+		t.Error("an active conversation is built again from its transcript, so the replies it claimed are read under the new rules")
 	}
+	s.convs["claude:a"] = NewConv()
+	s.convs["claude:a"].Last = time.Now()
 	if err := s.save(); err != nil {
 		t.Fatal(err)
 	}
@@ -78,8 +81,61 @@ func TestAPlaceKeptUnderEarlierRulesIsReadAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(again.convs["claude:a"].DirtyUses) != 0 {
+	if _, held := again.convs["claude:a"]; !held {
 		t.Error("a place kept under these rules is read on from where it was")
 	}
 	_ = context.Background
+}
+
+func TestListingsCountEachSkillAndCommandAPluginListsAsTheAgentDoes(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, text string) {
+		t.Helper()
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 30 characters of description; a folded one over two lines; a command with none.
+	write("skills/model/SKILL.md", "---\nname: orrery-model\ndescription: \"Put something in the catalog.\"\n---\nBody is never read.\n")
+	write("skills/folded/SKILL.md", "---\ndescription: >\n  Read the\n  catalog.\n---\n")
+	write("commands/sync.md", "# no front matter\n")
+	got := Listings("orrery", dir)
+	want := []agents.Listing{
+		{Name: "folded", Tokens: int64((len("orrery:folded") + len("Read the catalog.") + 2) / 3)},
+		{Name: "orrery-model", Tokens: int64((len("orrery:orrery-model") + len("Put something in the catalog.") + 2) / 3)},
+		{Name: "sync", Tokens: int64((len("orrery:sync") + 2) / 3)},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("listings = %+v, want %+v", got, want)
+	}
+	if Listings("orrery", "") != nil || Listings("orrery", filepath.Join(dir, "missing")) != nil {
+		t.Error("no folder lists nothing")
+	}
+}
+
+func TestReadInstalledListsTheNewestInstallsSkills(t *testing.T) {
+	dir := t.TempDir()
+	newest := filepath.Join(dir, "orrery", "1.3.0")
+	if err := os.MkdirAll(filepath.Join(newest, "skills", "catalog"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newest, "skills", "catalog", "SKILL.md"), []byte("---\ndescription: Ask it.\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "installed_plugins.json")
+	record := `{"plugins":{"orrery@estate":[{"version":"1.2.0","installPath":"` + filepath.Join(dir, "orrery", "1.2.0") + `"},{"version":"1.3.0","installPath":"` + newest + `"}]}}`
+	if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadInstalled(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Plugins) != 1 || len(got.Plugins[0].Skills) != 1 || got.Plugins[0].Skills[0].Name != "catalog" {
+		t.Fatalf("the newest install's skills: %+v", got.Plugins)
+	}
 }

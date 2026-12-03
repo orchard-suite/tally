@@ -20,6 +20,7 @@ type Batch struct {
 	Conversations []Conversation `json:"conversations,omitempty"`
 	Buckets       []Bucket       `json:"buckets,omitempty"`
 	Uses          []Use          `json:"uses,omitempty"`
+	SkillTokens   []SkillTokens  `json:"skill_tokens,omitempty"`
 	Turns         []Turn         `json:"turns,omitempty"`
 	// Installed is every plugin the machine has installed, when the shipper
 	// says: the whole list, replacing what the machine said before. Nil says
@@ -38,7 +39,21 @@ type InstalledPlugin struct {
 	Name        string `json:"name"`
 	Marketplace string `json:"marketplace,omitempty"`
 	Version     string `json:"version,omitempty"`
+	// Skills are the skills and commands it lists to the agent, each with
+	// what its listing costs.
+	Skills []Listing `json:"skills,omitempty"`
 }
+
+// Listing is one skill or command a plugin lists to the agent, and the
+// tokens its name and description take in every request of a session that
+// has the plugin, whether or not the skill is used.
+type Listing struct {
+	Name   string `json:"name"`
+	Tokens int64  `json:"tokens"`
+}
+
+// MaxListings is the most skills one installed plugin may list.
+const MaxListings = 200
 
 // Bare is the id a use is posted under when its conversation must stay on
 // the machine: a digest of the conversation's id, so a minute's count still
@@ -96,6 +111,22 @@ type Use struct {
 	Name         string    `json:"name"`
 	Count        int64     `json:"count"`
 }
+
+// SkillTokens are the tokens of one conversation's replies that one skill
+// drove, of one model in one minute: each reply the agent made while the
+// skill was loaded, as the agent itself attributes it. It is part of the
+// conversation's own tokens, never more; a reply no skill drove is in no
+// record. It is an upsert like a bucket: it carries the whole minute.
+type SkillTokens struct {
+	Conversation string    `json:"conversation"`
+	Model        string    `json:"model"`
+	Minute       time.Time `json:"minute"`
+	Skill        string    `json:"skill"`
+	Tokens
+}
+
+// Plugin is the plugin the skill belongs to, or "" for one of no plugin.
+func (t SkillTokens) Plugin() string { return Use{Kind: UseSkill, Name: t.Skill}.Plugin() }
 
 // Turn is what started one conversation's work in one minute. A prompt is
 // a person's line, or a lead agent's to the agent it started; a notice is
@@ -185,7 +216,7 @@ const (
 
 // Validate refuses a batch the store must not take.
 func (b Batch) Validate() error {
-	if n := len(b.Works) + len(b.Conversations) + len(b.Buckets) + len(b.Uses) + len(b.Turns); n == 0 && b.Installed == nil {
+	if n := len(b.Works) + len(b.Conversations) + len(b.Buckets) + len(b.Uses) + len(b.SkillTokens) + len(b.Turns); n == 0 && b.Installed == nil {
 		return errors.New("empty batch")
 	} else if n > MaxRecords {
 		return fmt.Errorf("%d records, more than %d", n, MaxRecords)
@@ -234,6 +265,14 @@ func (b Batch) Validate() error {
 			if p.Name == "" || len(p.Name) > maxName || len(p.Marketplace) > maxName || len(p.Version) > 100 {
 				return fmt.Errorf("installed plugin %q: name, marketplace, or version out of bounds", p.Name)
 			}
+			if len(p.Skills) > MaxListings {
+				return fmt.Errorf("installed plugin %q: %d skills, more than %d", p.Name, len(p.Skills), MaxListings)
+			}
+			for _, l := range p.Skills {
+				if l.Name == "" || len(l.Name) > maxName || l.Tokens < 0 {
+					return fmt.Errorf("installed plugin %q: skill %q out of bounds", p.Name, l.Name)
+				}
+			}
 		}
 	}
 	for _, u := range b.Uses {
@@ -254,6 +293,20 @@ func (b Batch) Validate() error {
 		}
 		if u.Count < 0 {
 			return fmt.Errorf("use %s: a negative count", u.Conversation)
+		}
+	}
+	for _, t := range b.SkillTokens {
+		if err := id("skill tokens conversation", t.Conversation); err != nil {
+			return err
+		}
+		if t.Model == "" || len(t.Model) > 100 || t.Skill == "" || len(t.Skill) > maxName {
+			return fmt.Errorf("skill tokens %s: model or skill out of bounds", t.Conversation)
+		}
+		if t.Minute.IsZero() || !t.Minute.Equal(t.Minute.Truncate(time.Minute)) {
+			return fmt.Errorf("skill tokens %s: minute %s is not a whole minute", t.Conversation, t.Minute)
+		}
+		if t.Requests < 0 || t.Input < 0 || t.CacheWrite5m < 0 || t.CacheWrite1h < 0 || t.CacheRead < 0 || t.Output < 0 {
+			return fmt.Errorf("skill tokens %s: a negative count", t.Conversation)
 		}
 	}
 	for _, t := range b.Turns {
