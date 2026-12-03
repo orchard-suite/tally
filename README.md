@@ -177,7 +177,13 @@ Last, each provider's subscription pool: every account's weekly (or
 monthly) limit added up, each account 100%, recorded from the
 `subscriptions` collector's metrics in Prometheus and projected seven days
 ahead at the last three hours' burn, with each account refilling at its
-reset. `GET /v1/pools` is the same as JSON. An app on a machine asks the API
+reset. Under the Claude pool's weekly limit, the board lists who used it
+over the last seven days: every machine and app whose Claude Code sends its
+own token metrics (`CLAUDE_CODE_ENABLE_TELEMETRY` and OTLP, with
+`host.name` naming the consumer) to the Prometheus tally reads, each with
+its cost at API prices, its tokens, and the part subagents spent. This
+counts consumers no shipper runs on, such as a pod. `GET /v1/pools` is the
+same as JSON. An app on a machine asks the API
 port `GET /v1/machine/headroom?model=opus` with the machine's shipping
 token: whether a build account can run now, every limit that applies to
 the models it runs, and one number for how close it is to nothing.

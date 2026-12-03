@@ -47,6 +47,10 @@ type Pool struct {
 	// FirstEmpty is the first account the projection runs out.
 	FirstEmpty *AccountAt `json:"first_empty,omitempty"`
 	NextReset  *Refill    `json:"next_reset,omitempty"`
+	// Consumers are who used the pool over ConsumersOver, most costly
+	// first: on the Claude pool's account-wide weekly limit only, since
+	// they come from Claude Code's own metrics.
+	Consumers []Consumer `json:"consumers,omitempty"`
 }
 
 // Point is the pool's remaining percent at a time.
@@ -240,7 +244,13 @@ func Query(ctx context.Context, prom *promapi.Client, now time.Time) ([]Pool, er
 		accs := groups[k]
 		sort.Slice(accs, func(a, b int) bool { return strings.Compare(accs[a].Name, accs[b].Name) < 0 })
 		l := labels[k]
-		out = append(out, Build(l["provider"], l["scope"], l["window"], accs, from, now, now.Add(7*24*time.Hour), 15*time.Minute))
+		p := Build(l["provider"], l["scope"], l["window"], accs, from, now, now.Add(7*24*time.Hour), 15*time.Minute)
+		if p.Provider == "claude" && p.Scope == "" && p.Window == "weekly" {
+			if p.Consumers, err = QueryConsumers(ctx, prom); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, p)
 	}
 	return out, nil
 }

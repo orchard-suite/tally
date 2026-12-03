@@ -609,7 +609,21 @@
     if (p.next_reset) said.push("Next reset " + fmt.when(p.next_reset.at) + ", when " + (Math.round(p.next_reset.gain / 100) === 1 ? "an account refills" : Math.round(p.next_reset.gain / 100) + " accounts refill") + ".");
     card.appendChild(el("p", "say", said.join(" ")));
     card.appendChild(T.poolChart(p));
+    if (p.consumers && p.consumers.length) consumers(card, p.consumers);
     return card;
+  }
+
+  // Who used the pool over the last week, from Claude Code's own metrics:
+  // every machine and cluster app that reports them, shipper or not.
+  function consumers(card, list) {
+    var h = el("div", "sub-head");
+    h.appendChild(el("h4", null, "Who used it"));
+    h.appendChild(el("span", "li-sub", "last 7 days, at API prices"));
+    card.appendChild(h);
+    var total = list.reduce(function (a, c) { return a + c.cost; }, 0);
+    list.forEach(function (c) {
+      line(card, c.name, fmt.tokens(c.tokens) + " tokens" + (c.subagents >= 0.005 ? " · " + fmt.pct(c.subagents) + " by subagents" : ""), total > 0 ? c.cost / total : 0, money(c.cost), total > 0 ? fmt.pct(c.cost / total) + " of the pool's use" : "");
+    });
   }
 
   document.addEventListener("DOMContentLoaded", function () {

@@ -1102,6 +1102,18 @@ components:
             account: { type: string }
             at: { type: string, format: date-time }
         next_reset: { $ref: "#/components/schemas/Refill" }
+        consumers:
+          type: array
+          description: Who used the pool over the last seven days, most costly first, from Claude Code's own token metrics. Only on the Claude pool's account-wide weekly limit.
+          items: { $ref: "#/components/schemas/PoolConsumer" }
+    PoolConsumer:
+      type: object
+      required: [name, cost, tokens, subagents]
+      properties:
+        name: { type: string, description: The machine or app, as Claude Code's host.name names it. }
+        cost: { type: number, description: The use at API prices, in US dollars. }
+        tokens: { type: number }
+        subagents: { type: number, description: The part of the tokens subagents spent, 0 to 1. }
     Refill:
       type: object
       required: [at, gain, projected]
