@@ -79,13 +79,18 @@ type Conv struct {
 	// Model is the model of its newest reply: a command the person typed
 	// is counted under it, since a typed line names no model.
 	Model string
-	Last  time.Time
+	// Sub is whether its newest request went out on a subscription
+	// sign-in. Claude Code writes each request before its reply, and one
+	// process keeps one sign-in, so every reply takes it.
+	Sub  bool
+	Last time.Time
 }
 
 // UseKey is one skill, command, or tool in one minute, in replies of one
 // model. A command's model is empty until the conversation has a reply.
 type UseKey struct {
 	Model  string
+	Sub    bool
 	Kind   string
 	Name   string
 	Minute int64
@@ -94,6 +99,7 @@ type UseKey struct {
 // SkillKey is one skill's replies of one model in one minute.
 type SkillKey struct {
 	Model  string `json:"model"`
+	Sub    bool   `json:"sub,omitempty"`
 	Skill  string `json:"skill"`
 	Minute int64  `json:"minute"`
 }
@@ -104,9 +110,10 @@ type Turns struct {
 	Notices int64 `json:"notices,omitempty"`
 }
 
-// BucketKey is one model in one minute.
+// BucketKey is one model in one minute, on a subscription sign-in or not.
 type BucketKey struct {
 	Model  string
+	Sub    bool
 	Minute int64
 }
 
@@ -150,7 +157,11 @@ type entry struct {
 	// AttributionSkill is the skill the agent says drove a reply: the one
 	// loaded when it was made, as <plugin>:<skill> for a plugin's.
 	AttributionSkill string `json:"attributionSkill"`
-	Message          *struct {
+	// Params are an api-request line's: only its beta flags are read.
+	Params *struct {
+		Betas []string `json:"betas"`
+	} `json:"params"`
+	Message *struct {
 		ID    string `json:"id"`
 		Model string `json:"model"`
 		// Content is a reply's blocks, or a person's line as a string. Only
@@ -198,7 +209,19 @@ var (
 	markCWD       = []byte(`"cwd":"`)
 	markUser      = []byte(`"type":"user"`)
 	markResult    = []byte(`"type":"tool_result"`)
+	markRequest   = []byte(`"type":"api-request"`)
 )
+
+// subscription says a request went out on a subscription sign-in: Claude
+// Code asks for its OAuth beta then, and never on an API key or a gateway.
+func subscription(betas []string) bool {
+	for _, b := range betas {
+		if strings.HasPrefix(b, "oauth-") {
+			return true
+		}
+	}
+	return false
+}
 
 func readLine(line []byte, c *Conv, info *Info, claim Claim) {
 	assistant := bytes.Contains(line, markAssistant)
@@ -208,7 +231,8 @@ func readLine(line []byte, c *Conv, info *Info, claim Claim) {
 	// A tool's result is a user line too, and most of them; a turn holds
 	// none.
 	turn := !assistant && bytes.Contains(line, markUser) && !bytes.Contains(line, markResult)
-	if !assistant && !title && !needCWD && !command && !turn {
+	request := !assistant && bytes.Contains(line, markRequest)
+	if !assistant && !title && !needCWD && !command && !turn && !request {
 		return
 	}
 	var e entry
@@ -219,6 +243,10 @@ func readLine(line []byte, c *Conv, info *Info, claim Claim) {
 		info.CWD = e.CWD
 	}
 	switch e.Type {
+	case "api-request":
+		if e.Params != nil {
+			c.Sub = subscription(e.Params.Betas)
+		}
 	case "custom-title":
 		if e.CustomTitle != "" {
 			info.Title = e.CustomTitle
@@ -349,7 +377,7 @@ func typed(e entry, c *Conv, claim Claim) {
 
 // use counts one use into its minute.
 func use(c *Conv, model, kind, name string, at time.Time) {
-	k := UseKey{Model: model, Kind: kind, Name: name, Minute: at.UTC().Truncate(time.Minute).Unix()}
+	k := UseKey{Model: model, Sub: c.Sub, Kind: kind, Name: name, Minute: at.UTC().Truncate(time.Minute).Unix()}
 	c.Uses[k]++
 	c.DirtyUses[k] = struct{}{}
 	if at.After(c.Last) {
@@ -390,7 +418,7 @@ func count(e entry, c *Conv, claim Claim) {
 	}
 	add(c, key, m.Model, e.Timestamp, t)
 	if e.AttributionSkill != "" {
-		k := SkillKey{Model: m.Model, Skill: e.AttributionSkill, Minute: e.Timestamp.UTC().Truncate(time.Minute).Unix()}
+		k := SkillKey{Model: m.Model, Sub: c.Sub, Skill: e.AttributionSkill, Minute: e.Timestamp.UTC().Truncate(time.Minute).Unix()}
 		st := c.Skills[k]
 		st.Add(t)
 		c.Skills[k] = st
@@ -402,7 +430,7 @@ func count(e entry, c *Conv, claim Claim) {
 func add(c *Conv, key uint64, model string, at time.Time, t agents.Tokens) {
 	c.Seen[key] = struct{}{}
 	c.Model = model
-	k := BucketKey{Model: model, Minute: at.UTC().Truncate(time.Minute).Unix()}
+	k := BucketKey{Model: model, Sub: c.Sub, Minute: at.UTC().Truncate(time.Minute).Unix()}
 	b := c.Buckets[k]
 	b.Add(t)
 	c.Buckets[k] = b

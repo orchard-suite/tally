@@ -70,9 +70,9 @@ func TestReadCountsEachReplyOnce(t *testing.T) {
 		t.Fatalf("info %+v: a title a person set wins", info)
 	}
 	want := map[BucketKey]agents.Tokens{
-		{"claude-opus-5-5", minute("2026-11-04T09:00:00Z").Unix()}:  {Requests: 2, Input: 15, CacheWrite5m: 200, CacheWrite1h: 1000, CacheRead: 11000, Output: 150},
-		{"claude-fable-5-1", minute("2026-11-04T09:05:00Z").Unix()}: {Requests: 1, Input: 1, CacheRead: 7000, Output: 20},
-		{"claude-opus-5-5", minute("2026-11-04T09:06:00Z").Unix()}:  {Requests: 1, Input: 1, CacheRead: 1, Output: 1},
+		{Model: "claude-opus-5-5", Minute: minute("2026-11-04T09:00:00Z").Unix()}:  {Requests: 2, Input: 15, CacheWrite5m: 200, CacheWrite1h: 1000, CacheRead: 11000, Output: 150},
+		{Model: "claude-fable-5-1", Minute: minute("2026-11-04T09:05:00Z").Unix()}: {Requests: 1, Input: 1, CacheRead: 7000, Output: 20},
+		{Model: "claude-opus-5-5", Minute: minute("2026-11-04T09:06:00Z").Unix()}:  {Requests: 1, Input: 1, CacheRead: 1, Output: 1},
 	}
 	if len(c.Buckets) != len(want) {
 		t.Fatalf("buckets %v", c.Buckets)
@@ -89,12 +89,14 @@ func TestReadCountsEachReplyOnce(t *testing.T) {
 
 // fakeTally takes posts like tally does: every record replaces its key.
 type fakeTally struct {
-	works   map[string]agents.Work
-	convs   map[string]agents.Conversation
-	buckets map[string]agents.Bucket
-	turns   []agents.Turn
-	posts   int
-	refuse  bool
+	works     map[string]agents.Work
+	convs     map[string]agents.Conversation
+	buckets   map[string]agents.Bucket
+	turns     []agents.Turn
+	uses      []agents.Use
+	installed *agents.Installed
+	posts     int
+	refuse    bool
 }
 
 func (f *fakeTally) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -123,6 +125,10 @@ func (f *fakeTally) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.buckets[x.Conversation+" "+x.Model+" "+x.Minute.Format(time.RFC3339)] = x
 	}
 	f.turns = append(f.turns, b.Turns...)
+	f.uses = append(f.uses, b.Uses...)
+	if b.Installed != nil {
+		f.installed = b.Installed
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

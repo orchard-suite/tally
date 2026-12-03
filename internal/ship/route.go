@@ -11,42 +11,54 @@ import (
 	"strings"
 )
 
-// Route is which replies a shipper may post: those an AI gateway served.
-// A tally that meters one estate's gateway takes only the work that went
-// through it, so work a person ran on their own subscription never leaves
-// the machine, not even as a title.
+// Route is which replies a shipper may post, by whether an AI gateway
+// served them. A tally that meters one estate's gateway takes only the work
+// that went through it, so work a person ran on their own subscription
+// never leaves the machine, not even as a title. A tally that meters the
+// person takes the rest, everything the gateway did not serve, so one
+// machine can feed both and every reply lands in exactly one of them.
 //
 // The route is a gateway's host. Ion names the provider that served a
 // reply as the prefix of its model ("acme-gateway/claude-opus-5-5"), and
 // its engine.json gives each provider's base URL; a reply counts when its
 // provider's host is the route's. A bare model is one Ion handed to a
-// signed-in CLI, and a Claude Code transcript names no route at all: both
-// ran on the machine's own subscription, so neither counts. An empty
+// signed-in CLI, or a Claude Code reply. A Claude Code reply made on a
+// subscription sign-in ran on that subscription, whatever else the machine
+// is set to; any other went where Claude Code sends its requests. An empty
 // route counts every reply.
 type Route struct {
-	Host      string
+	Host string
+	// Except turns the route around: the replies the gateway did not serve.
+	Except    bool
 	providers map[string]bool
 	// claude is whether Claude Code sends its requests to Host: then its
-	// replies, which name a bare model, went through the gateway.
+	// replies that were not on a subscription went through the gateway.
 	claude bool
 }
 
-// Allows says whether a reply from model may be posted.
-func (r Route) Allows(model string) bool {
+// Allows says whether a reply from model may be posted. sub is whether a
+// Claude Code reply was made on a subscription sign-in.
+func (r Route) Allows(model string, sub bool) bool {
 	if r.Host == "" {
 		return true
 	}
+	return r.Served(model, sub) != r.Except
+}
+
+// Served says whether the gateway served a reply from model.
+func (r Route) Served(model string, sub bool) bool {
 	provider, _, ok := strings.Cut(model, "/")
 	if !ok {
-		return model != "" && r.claude
+		return model != "" && !sub && r.claude
 	}
 	return r.providers[provider]
 }
 
 // Through is the route to host, with the providers engine.json (Ion's
-// settings) points at it. A missing engine.json is no provider.
-func Through(host, engine, claude string) (Route, error) {
-	r := Route{Host: host, providers: map[string]bool{}}
+// settings) points at it, and claude where Claude Code sends its requests
+// (ClaudeEndpoint). A missing engine.json is no provider.
+func Through(host string, except bool, engine, claude string) (Route, error) {
+	r := Route{Host: host, Except: except && host != "", providers: map[string]bool{}}
 	if host == "" {
 		return r, nil
 	}
@@ -109,10 +121,18 @@ func ClaudeSettings(home, user string) []string {
 	return append(managed, filepath.Join(home, "settings.local.json"), filepath.Join(home, "settings.json"))
 }
 
-// ClaudeBaseURL is where Claude Code sends its requests: ANTHROPIC_BASE_URL
-// from the first of paths that sets it in its env, else fallback, the
-// shipper's own environment's. A plist is read through plutil.
-func ClaudeBaseURL(paths []string, fallback string) string {
+// ClaudeEnv are the settings that say where Claude Code sends its
+// requests: a base URL, or Microsoft Foundry by its base URL or resource.
+var ClaudeEnv = []string{"ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_FOUNDRY_BASE_URL", "ANTHROPIC_FOUNDRY_RESOURCE"}
+
+// ClaudeEndpoint is where Claude Code sends its requests. Each of ClaudeEnv
+// comes from the first of paths that sets it in its env, else from
+// fallback, the shipper's own environment, as Claude Code lets a setting
+// win over its process's environment. With Foundry on, it is Foundry's
+// base URL, or its resource's; otherwise ANTHROPIC_BASE_URL. A plist is
+// read through plutil.
+func ClaudeEndpoint(paths []string, fallback map[string]string) string {
+	env := map[string]string{}
 	for _, p := range paths {
 		b, err := readSettings(p)
 		if err != nil {
@@ -121,11 +141,31 @@ func ClaudeBaseURL(paths []string, fallback string) string {
 		var v struct {
 			Env map[string]string `json:"env"`
 		}
-		if json.Unmarshal(b, &v) == nil && v.Env["ANTHROPIC_BASE_URL"] != "" {
-			return v.Env["ANTHROPIC_BASE_URL"]
+		if json.Unmarshal(b, &v) != nil {
+			continue
+		}
+		for _, k := range ClaudeEnv {
+			if _, set := env[k]; !set && v.Env[k] != "" {
+				env[k] = v.Env[k]
+			}
 		}
 	}
-	return fallback
+	for _, k := range ClaudeEnv {
+		if _, set := env[k]; !set && fallback[k] != "" {
+			env[k] = fallback[k]
+		}
+	}
+	switch strings.ToLower(env["CLAUDE_CODE_USE_FOUNDRY"]) {
+	case "", "0", "false", "no", "off":
+		return env["ANTHROPIC_BASE_URL"]
+	}
+	if env["ANTHROPIC_FOUNDRY_BASE_URL"] != "" {
+		return env["ANTHROPIC_FOUNDRY_BASE_URL"]
+	}
+	if env["ANTHROPIC_FOUNDRY_RESOURCE"] != "" {
+		return "https://" + env["ANTHROPIC_FOUNDRY_RESOURCE"] + ".services.ai.azure.com/anthropic"
+	}
+	return ""
 }
 
 func readSettings(path string) ([]byte, error) {

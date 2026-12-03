@@ -73,8 +73,8 @@ func TestReadIon(t *testing.T) {
 	c, h, dispatched := readIonFixture(t, ionRoot)
 	T := int64(1790000000000)
 	want := map[BucketKey]agents.Tokens{
-		{"claude-opus-5-5", ionMinute(T + 5000).Unix()}:                 {Requests: 1, Input: 10, CacheWrite5m: 2000, CacheRead: 5000, Output: 100},
-		{"acme-gateway/claude-sonnet-5-5", ionMinute(T + 65000).Unix()}: {Requests: 1, Input: 3, Output: 30},
+		{Model: "claude-opus-5-5", Minute: ionMinute(T + 5000).Unix()}:                 {Requests: 1, Input: 10, CacheWrite5m: 2000, CacheRead: 5000, Output: 100},
+		{Model: "acme-gateway/claude-sonnet-5-5", Minute: ionMinute(T + 65000).Unix()}: {Requests: 1, Input: 3, Output: 30},
 	}
 	if len(c.Buckets) != len(want) {
 		t.Fatalf("buckets %v", c.Buckets)

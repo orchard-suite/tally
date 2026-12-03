@@ -101,11 +101,16 @@ asked.
   Ion reply whose model names a provider (`provider/model`) whose base URL
   in Ion's `engine.json` is that host, and a Claude Code reply (a bare
   model) when Claude Code sends its requests to that host:
-  `ANTHROPIC_BASE_URL` in the `env` of its managed settings (the macOS
-  preference profile, or `managed-settings.json`), then the person's own
-  `settings.local.json` and `settings.json`, then the shipper's own
-  environment. Claude Code signed in to its own subscription, and a bare
-  model Ion handed to such a CLI, stay on the machine, titles included.
+  `ANTHROPIC_BASE_URL`, or with `CLAUDE_CODE_USE_FOUNDRY` on,
+  `ANTHROPIC_FOUNDRY_BASE_URL` or `ANTHROPIC_FOUNDRY_RESOURCE`, each from
+  the `env` of its managed settings (the macOS preference profile, or
+  `managed-settings.json`), then the person's own `settings.local.json` and
+  `settings.json`, then the shipper's own environment. Each Claude Code
+  reply is placed by its own sign-in, so one machine can run Claude Code
+  both ways: a reply whose request went out on a subscription (Claude
+  Code asks for its OAuth beta then) ran on that subscription and stays,
+  whatever the settings say. A bare model Ion handed to a signed-in CLI
+  stays too, titles included.
   Two things leave whatever the route, since a catalog counts them and
   neither says what the work was: how often a plugin's skills, commands,
   and tools were used, under a digest in place of the conversation, and the
@@ -114,6 +119,12 @@ asked.
   A conversation and its work are posted only once one of their replies
   went through the gateway. A tally that meters an employer's gateway takes
   only the employer's work this way.
+- **Everything else, around a route.** With `SHIP_EXCEPT` set to the same
+  host instead, the shipper posts every reply the gateway did not serve,
+  and neither the bare plugin uses nor the installed list, which belong to
+  the gateway's tally. A machine that runs both shippers, one to the
+  employer's tally on the route and one to the person's own around it,
+  posts every reply to exactly one of them.
 - **Starting over.** `tally ship reset` (with the shipper stopped) asks
   tally to delete everything the machine ever posted (`DELETE /v1/usage`)
   and forgets the shipper's place, so the next round posts again from the
@@ -193,7 +204,10 @@ the models it runs, and one number for how close it is to nothing.
 
 ```bash
 make install-ship TALLY_URL=https://tally.example.com   # this Mac: build into ~/.local/bin, (re)start the launch agent tally.ship (SHIP_LABEL)
-make install-ship TALLY_URL=https://tally.example.com SHIP_ROUTE=ai.example.com   # an employer's tally: only its gateway's work
+make install-ship TALLY_URL=https://tally.example.com SHIP_ROUTE=ai.example.com SHIP_CLAUDE_URL=https://ai.example.com   # an employer's tally: only its gateway's work
+make install-ship TALLY_URL=https://tally.home.example SHIP_EXCEPT=ai.example.com SHIP_CLAUDE_URL=https://ai.example.com \
+  SHIP_LABEL=tally.ship.own SHIP_TOKEN_FILE=$HOME/.config/tally/own-token SHIP_STATE=$HOME/.config/tally/own.json \
+  SHIP_LOG=$HOME/Library/Logs/tally-ship-own.log   # beside it, the person's own tally: everything else
 tally ship once     # one round by hand (TALLY_URL, TALLY_TOKEN_FILE)
 tally ship reset    # withdraw this machine's posts and start over (stop the launch agent first)
 ```
@@ -499,9 +513,10 @@ page's telemetry goes through `POST /api/telemetry` as the Faro app
 | `TALLY_URL`, `TALLY_TOKEN` or `TALLY_TOKEN_FILE` | | `tally ship`: where to post, and this machine's token |
 | `CLAUDE_PROJECTS`, `ION_DIR`, `T3_STATE`, `SHIP_STATE`, `SHIP_EVERY` | `~/.claude/projects`, `~/.ion`, `~/.t3/userdata/statev2.sqlite`, the user config folder, `1m` | `tally ship`: what it reads, where it keeps its place, and how often |
 | `SHIP_ROUTE` | empty | `tally ship`: an AI gateway's host, such as `ai.example.com`. Only replies that gateway served are posted; empty posts every reply |
+| `SHIP_EXCEPT` | empty | `tally ship`: an AI gateway's host. Every reply that gateway did not serve is posted, for the person's own tally beside the gateway's; not with `SHIP_ROUTE` |
 | `SHIP_INTUNE` | off | `mac:<id>,windows:<id>`: the Intune scripts whose output names each fleet machine's token hash; the `intune` collector enrolls them |
 | `SHIP_INTUNE_INTERVAL` | `15m` | How often the Intune scripts' runs are read |
-| `ANTHROPIC_BASE_URL` | empty | `tally ship`: where Claude Code sends its requests, for a machine that sets it only in the shell; Claude Code's settings win over it |
+| `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_FOUNDRY`, `ANTHROPIC_FOUNDRY_BASE_URL`, `ANTHROPIC_FOUNDRY_RESOURCE` | empty | `tally ship`: where Claude Code sends its requests, for a machine that sets it only in the shell or a launcher; Claude Code's settings win over each |
 
 Plus each collector's variables above, and usage-probe's `USAGE_PROBE_*`
 (`ACCOUNTS`, `ENDPOINT`, `EVERY`, `ROTATION`, `ROTATE_AT`, `PREFER`,

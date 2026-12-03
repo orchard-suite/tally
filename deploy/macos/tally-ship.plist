@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- tally ship: posts this Mac's agent usage to tally every minute.
-     `make install-ship` writes it with __LABEL__, __HOME__, __TALLY_URL__, and
-     __SHIP_ROUTE__ filled in. An empty route posts every reply. -->
+     `make install-ship` writes it with every __NAME__ filled in. An empty
+     route and an empty except post every reply; an empty state is the
+     default place. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -17,9 +18,15 @@
     <key>TALLY_URL</key>
     <string>__TALLY_URL__</string>
     <key>TALLY_TOKEN_FILE</key>
-    <string>__HOME__/.config/tally/ship-token</string>
+    <string>__SHIP_TOKEN_FILE__</string>
     <key>SHIP_ROUTE</key>
     <string>__SHIP_ROUTE__</string>
+    <key>SHIP_EXCEPT</key>
+    <string>__SHIP_EXCEPT__</string>
+    <key>SHIP_STATE</key>
+    <string>__SHIP_STATE__</string>
+    <key>ANTHROPIC_BASE_URL</key>
+    <string>__SHIP_CLAUDE_URL__</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -30,8 +37,8 @@
   <key>ProcessType</key>
   <string>Background</string>
   <key>StandardOutPath</key>
-  <string>__HOME__/Library/Logs/tally-ship.log</string>
+  <string>__SHIP_LOG__</string>
   <key>StandardErrorPath</key>
-  <string>__HOME__/Library/Logs/tally-ship.log</string>
+  <string>__SHIP_LOG__</string>
 </dict>
 </plist>

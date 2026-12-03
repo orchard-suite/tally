@@ -31,7 +31,7 @@ func TestIonProvidersReadsBaseURLsOnly(t *testing.T) {
 }
 
 func TestRouteAllowsOnlyTheGatewaysProviders(t *testing.T) {
-	r, err := Through("gateway.example.com", filepath.Join("testdata", "ion", "engine.json"), "")
+	r, err := Through("gateway.example.com", false, filepath.Join("testdata", "ion", "engine.json"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,35 +42,35 @@ func TestRouteAllowsOnlyTheGatewaysProviders(t *testing.T) {
 		"claude-opus-5-5":                false,
 		"":                               false,
 	} {
-		if r.Allows(model) != want {
+		if r.Allows(model, false) != want {
 			t.Errorf("%q allowed %v, want %v", model, !want, want)
 		}
 	}
-	open, _ := Through("", "", "")
-	if !open.Allows("claude-opus-5-5") {
+	open, _ := Through("", false, "", "")
+	if !open.Allows("claude-opus-5-5", false) {
 		t.Fatal("no route allows every reply")
 	}
-	none, err := Through("gateway.example.com", filepath.Join(t.TempDir(), "engine.json"), "")
-	if err != nil || none.Allows("acme-gateway/claude-sonnet-5-5") {
+	none, err := Through("gateway.example.com", false, filepath.Join(t.TempDir(), "engine.json"), "")
+	if err != nil || none.Allows("acme-gateway/claude-sonnet-5-5", false) {
 		t.Fatalf("without engine.json no provider is on the route: %v", err)
 	}
 }
 
 func TestRouteAllowsClaudeCodeWhenItUsesTheGateway(t *testing.T) {
-	r, err := Through("gateway.example.com", filepath.Join("testdata", "ion", "engine.json"), "https://Gateway.example.com/anthropic")
+	r, err := Through("gateway.example.com", false, filepath.Join("testdata", "ion", "engine.json"), "https://Gateway.example.com/anthropic")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r.Allows("claude-opus-5-5") || !r.Allows("acme-gateway/claude-sonnet-5-5") || r.Allows("elsewhere/claude-sonnet-5-5") || r.Allows("") {
+	if !r.Allows("claude-opus-5-5", false) || !r.Allows("acme-gateway/claude-sonnet-5-5", false) || r.Allows("elsewhere/claude-sonnet-5-5", false) || r.Allows("", false) {
 		t.Fatal("Claude Code's bare models go through the gateway it is pointed at, and the providers keep their rule")
 	}
-	off, _ := Through("gateway.example.com", "", "https://api.anthropic.com")
-	if off.Allows("claude-opus-5-5") {
+	off, _ := Through("gateway.example.com", false, "", "https://api.anthropic.com")
+	if off.Allows("claude-opus-5-5", false) {
 		t.Fatal("Claude Code pointed elsewhere stays on the machine")
 	}
 }
 
-func TestClaudeBaseURLTakesTheFirstSettingThatSetsIt(t *testing.T) {
+func TestClaudeEndpointTakesTheFirstSettingThatSetsIt(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) string {
 		p := filepath.Join(dir, name)
@@ -83,13 +83,13 @@ func TestClaudeBaseURLTakesTheFirstSettingThatSetsIt(t *testing.T) {
 	empty := write("local.json", `{"env":{"OTHER":"x"}}`)
 	own := write("settings.json", `{"env":{"ANTHROPIC_BASE_URL":"https://own.example.com"}}`)
 	missing := filepath.Join(dir, "missing.json")
-	if got := ClaudeBaseURL([]string{missing, managed, empty, own}, "https://env.example.com"); got != "https://gateway.example.com" {
+	if got := ClaudeEndpoint([]string{missing, managed, empty, own}, map[string]string{"ANTHROPIC_BASE_URL": "https://env.example.com"}); got != "https://gateway.example.com" {
 		t.Errorf("a managed setting wins: %q", got)
 	}
-	if got := ClaudeBaseURL([]string{missing, empty, own}, "https://env.example.com"); got != "https://own.example.com" {
+	if got := ClaudeEndpoint([]string{missing, empty, own}, map[string]string{"ANTHROPIC_BASE_URL": "https://env.example.com"}); got != "https://own.example.com" {
 		t.Errorf("a person's setting wins over the environment: %q", got)
 	}
-	if got := ClaudeBaseURL([]string{missing, empty}, "https://env.example.com"); got != "https://env.example.com" {
+	if got := ClaudeEndpoint([]string{missing, empty}, map[string]string{"ANTHROPIC_BASE_URL": "https://env.example.com"}); got != "https://env.example.com" {
 		t.Errorf("the environment is the fallback: %q", got)
 	}
 }
@@ -175,7 +175,7 @@ func keys[V any](m map[string]V) []string {
 	return out
 }
 
-func TestClaudeBaseURLReadsAManagedPlist(t *testing.T) {
+func TestClaudeEndpointReadsAManagedPlist(t *testing.T) {
 	if _, err := exec.LookPath("plutil"); err != nil {
 		t.Skip("plutil is macOS's")
 	}
@@ -188,7 +188,43 @@ func TestClaudeBaseURLReadsAManagedPlist(t *testing.T) {
 	if out, err := exec.Command("plutil", "-convert", "binary1", "-o", plist, src).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if got := ClaudeBaseURL([]string{plist}, ""); got != "https://gateway.example.com" {
+	if got := ClaudeEndpoint([]string{plist}, nil); got != "https://gateway.example.com" {
 		t.Errorf("a binary preference profile is read: %q", got)
+	}
+}
+
+func TestClaudeEndpointFollowsFoundry(t *testing.T) {
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(settings, []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://api.example.com"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	foundry := map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://gateway.example.com/"}
+	if got := ClaudeEndpoint([]string{settings}, foundry); got != "https://gateway.example.com/" {
+		t.Errorf("Foundry on sends requests to Foundry: %q", got)
+	}
+	if got := ClaudeEndpoint(nil, map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "true", "ANTHROPIC_FOUNDRY_RESOURCE": "acme"}); got != "https://acme.services.ai.azure.com/anthropic" {
+		t.Errorf("a Foundry resource names its host: %q", got)
+	}
+	if got := ClaudeEndpoint([]string{settings}, map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "0", "ANTHROPIC_FOUNDRY_BASE_URL": "https://gateway.example.com/"}); got != "https://api.example.com" {
+		t.Errorf("Foundry off keeps the base URL: %q", got)
+	}
+}
+
+func TestASubscriptionReplyIsNeverTheGateways(t *testing.T) {
+	r, err := Through("gateway.example.com", false, "", "https://gateway.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Allows("claude-opus-5-5", false) || r.Allows("claude-opus-5-5", true) {
+		t.Fatal("on the route: the gateway's reply only")
+	}
+	around, _ := Through("gateway.example.com", true, "", "https://gateway.example.com")
+	if around.Allows("claude-opus-5-5", false) || !around.Allows("claude-opus-5-5", true) {
+		t.Fatal("around the route: the subscription's reply only")
+	}
+	open, _ := Through("", true, "", "")
+	if open.Except || !open.Allows("claude-opus-5-5", false) || !open.Allows("claude-opus-5-5", true) {
+		t.Fatal("no host is no route either way")
 	}
 }

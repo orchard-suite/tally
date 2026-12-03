@@ -107,9 +107,19 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   under earlier rules is read again (`stateVersion`, `reread`): every
   transcript written to within `Reread`, so a change to what is posted
   fills in the window a count covers. Claude Code's
-  replies count as the gateway's when its settings send it there
-  (`ClaudeBaseURL`, read each round from the files `ClaudeSettings` names,
-  managed first); a test passes its own paths, never the machine's.
+  replies are placed one by one by their sign-in: Claude Code writes each
+  request (`api-request`) before its reply, and asks for its OAuth beta
+  only on a subscription, so a conversation takes its newest request's
+  sign-in (`Conv.Sub`), and every key it counts under keeps it. A reply on
+  a subscription is never the gateway's; any other is when Claude Code
+  sends its requests there (`ClaudeEndpoint`: a base URL or Foundry's, read
+  each round from the files `ClaudeSettings` names, managed first, then
+  the shipper's environment); a test passes its own paths, never the
+  machine's. `SHIP_EXCEPT` turns the route around: every reply the gateway
+  did not serve, and no bare use or installed list, which are the
+  gateway's estate's. Two shippers on one machine, one each way, post
+  every reply once between them; one shipper that may post both halves of
+  a minute posts their sum, since tally takes a minute whole.
   `tally ship reset` withdraws all the machine posted (`DELETE /v1/usage`)
   and starts over.
 - `internal/collect/intune` enrolls a managed fleet: it reads the run

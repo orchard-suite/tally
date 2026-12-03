@@ -44,17 +44,22 @@ type Config struct {
 	// Route is the AI gateway's host whose work alone this shipper posts,
 	// such as ai.example.com; empty posts every reply. See Route.
 	Route string
+	// Except turns Route around: this shipper posts every reply the
+	// gateway did not serve, for a tally of the person's own work beside
+	// one of the gateway's.
+	Except bool
 	// ClaudeSettings are Claude Code's settings files, read each round for
 	// where it sends its requests (ClaudeSettings in route.go).
 	ClaudeSettings []string
-	// ClaudeBaseURL is ANTHROPIC_BASE_URL in the shipper's environment, for
-	// a machine that sets it outside Claude Code's settings.
-	ClaudeBaseURL string
+	// ClaudeEnv is the shipper's own environment's ClaudeEnv, for a
+	// machine that says where Claude Code sends its requests outside
+	// Claude Code's settings, such as in the launcher of a gateway's agent.
+	ClaudeEnv map[string]string
 }
 
 // FromEnv reads TALLY_URL, TALLY_TOKEN or TALLY_TOKEN_FILE, CLAUDE_PROJECTS,
-// T3_STATE, ION_DIR, SHIP_STATE, SHIP_EVERY, SHIP_ROUTE, and
-// ANTHROPIC_BASE_URL.
+// T3_STATE, ION_DIR, SHIP_STATE, SHIP_EVERY, SHIP_ROUTE or SHIP_EXCEPT, and
+// ClaudeEnv.
 func FromEnv() (Config, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -74,13 +79,22 @@ func FromEnv() (Config, error) {
 		Every:  time.Minute,
 		Route:  strings.ToLower(strings.TrimSpace(os.Getenv("SHIP_ROUTE"))),
 	}
+	if except := strings.ToLower(strings.TrimSpace(os.Getenv("SHIP_EXCEPT"))); except != "" {
+		if c.Route != "" {
+			return Config{}, errors.New("set SHIP_ROUTE or SHIP_EXCEPT, not both")
+		}
+		c.Route, c.Except = except, true
+	}
 	name := ""
 	if u, err := user.Current(); err == nil {
 		name = u.Username
 	}
 	c.ClaudeSettings = ClaudeSettings(filepath.Dir(c.Claude), name)
 	c.Plugins = filepath.Join(filepath.Dir(c.Claude), "plugins", "installed_plugins.json")
-	c.ClaudeBaseURL = os.Getenv("ANTHROPIC_BASE_URL")
+	c.ClaudeEnv = map[string]string{}
+	for _, k := range ClaudeEnv {
+		c.ClaudeEnv[k] = os.Getenv(k)
+	}
 	if d, err := time.ParseDuration(os.Getenv("SHIP_EVERY")); err == nil && d > 0 {
 		c.Every = d
 	}
@@ -191,7 +205,7 @@ func (s *Shipper) Round(ctx context.Context) error {
 		}
 		works, convs = Resolve(s.known, t3, bindings)
 	}
-	route, err := Through(s.cfg.Route, filepath.Join(s.cfg.Ion, "engine.json"), ClaudeBaseURL(s.cfg.ClaudeSettings, s.cfg.ClaudeBaseURL))
+	route, err := Through(s.cfg.Route, s.cfg.Except, filepath.Join(s.cfg.Ion, "engine.json"), ClaudeEndpoint(s.cfg.ClaudeSettings, s.cfg.ClaudeEnv))
 	if err != nil {
 		// Without the providers no reply can be placed on the route, and
 		// posting it anyway could post work that must stay here.
@@ -199,9 +213,10 @@ func (s *Shipper) Round(ctx context.Context) error {
 	}
 	batch, marks, held := s.changes(works, convs, route)
 	// What the machine has installed is said whole, and again only when it
-	// differs from what tally last took.
-	if s.cfg.Plugins == "" {
-		// No record to read: the machine says nothing of what it has.
+	// differs from what tally last took. It is the gateway's estate's
+	// record of the machine, so a shipper around the gateway leaves it.
+	if s.cfg.Plugins == "" || route.Except {
+		// No record to read, or not this tally's: it says nothing of it.
 	} else if installed, err := ReadInstalled(s.cfg.Plugins); err != nil {
 		s.log.Warn("installed plugins not read", "error", err)
 	} else if h := digest(installed); s.sent[installedMark] != h {
@@ -527,12 +542,29 @@ func ReadBindings(path string) (map[string]string, error) {
 func (s *Shipper) changes(works []agents.Work, convs []agents.Conversation, route Route) (b agents.Batch, marks map[string]string, held int) {
 	marks = map[string]string{}
 	for id, c := range s.convs {
+		// A minute's replies of one model can be on a subscription and off
+		// it; tally takes the minute whole, so it gets the sum of the
+		// halves this shipper may post.
+		buckets := map[BucketKey]agents.Tokens{}
 		for k := range c.Dirty {
-			if !route.Allows(k.Model) {
+			if !route.Allows(k.Model, k.Sub) {
 				held++
 				continue
 			}
-			b.Buckets = append(b.Buckets, agents.Bucket{Conversation: id, Model: k.Model, Minute: time.Unix(k.Minute, 0).UTC(), Tokens: c.Buckets[k]})
+			whole := BucketKey{Model: k.Model, Minute: k.Minute}
+			if _, done := buckets[whole]; done {
+				continue
+			}
+			var t agents.Tokens
+			for _, sub := range []bool{false, true} {
+				if route.Allows(k.Model, sub) {
+					t.Add(c.Buckets[BucketKey{Model: k.Model, Sub: sub, Minute: k.Minute}])
+				}
+			}
+			buckets[whole] = t
+		}
+		for k, t := range buckets {
+			b.Buckets = append(b.Buckets, agents.Bucket{Conversation: id, Model: k.Model, Minute: time.Unix(k.Minute, 0).UTC(), Tokens: t})
 			if kn, ok := s.known[id]; ok && !kn.Routed {
 				kn.Routed = true
 				s.known[id] = kn
@@ -541,7 +573,14 @@ func (s *Shipper) changes(works []agents.Work, convs []agents.Conversation, rout
 		// A use goes where its replies go. Off the route, only a plugin's
 		// use leaves, and bare: what it is and how often, under an id that
 		// says nothing of the conversation. What a plugin is used for stays
-		// here with the rest; that it is used is what a catalog counts.
+		// here with the rest; that it is used is what a catalog counts. A
+		// shipper around the gateway leaves the gateway's uses whole: that
+		// catalog is the gateway's estate's.
+		type useHalf struct {
+			key UseKey
+			on  bool
+		}
+		uses := map[useHalf]agents.Use{}
 		for k := range c.DirtyUses {
 			model := k.Model
 			if model == "" {
@@ -550,20 +589,48 @@ func (s *Shipper) changes(works []agents.Work, convs []agents.Conversation, rout
 			if model == "" {
 				continue
 			}
-			u := agents.Use{Conversation: id, Model: model, Minute: time.Unix(k.Minute, 0).UTC(), Kind: k.Kind, Name: k.Name, Count: c.Uses[k]}
-			if !route.Allows(model) {
-				if u.Plugin() == "" {
+			on := route.Allows(model, k.Sub)
+			half := useHalf{key: UseKey{Model: model, Kind: k.Kind, Name: k.Name, Minute: k.Minute}, on: on}
+			if _, done := uses[half]; done {
+				continue
+			}
+			u := agents.Use{Conversation: id, Model: model, Minute: time.Unix(k.Minute, 0).UTC(), Kind: k.Kind, Name: k.Name}
+			for _, sub := range []bool{false, true} {
+				if route.Allows(model, sub) == on {
+					u.Count += c.Uses[UseKey{Model: k.Model, Sub: sub, Kind: k.Kind, Name: k.Name, Minute: k.Minute}]
+				}
+			}
+			if !on {
+				if u.Plugin() == "" || route.Except {
 					continue
 				}
 				u.Conversation = agents.Bare(id)
 			}
+			uses[half] = u
+		}
+		for _, u := range uses {
 			b.Uses = append(b.Uses, u)
 		}
 		// A skill's tokens go where their replies go, and only there.
+		skills := map[SkillKey]agents.Tokens{}
 		for k := range c.DirtySkills {
-			if route.Allows(k.Model) {
-				b.SkillTokens = append(b.SkillTokens, agents.SkillTokens{Conversation: id, Model: k.Model, Minute: time.Unix(k.Minute, 0).UTC(), Skill: k.Skill, Tokens: c.Skills[k]})
+			if !route.Allows(k.Model, k.Sub) {
+				continue
 			}
+			whole := SkillKey{Model: k.Model, Skill: k.Skill, Minute: k.Minute}
+			if _, done := skills[whole]; done {
+				continue
+			}
+			var t agents.Tokens
+			for _, sub := range []bool{false, true} {
+				if route.Allows(k.Model, sub) {
+					t.Add(c.Skills[SkillKey{Model: k.Model, Sub: sub, Skill: k.Skill, Minute: k.Minute}])
+				}
+			}
+			skills[whole] = t
+		}
+		for k, t := range skills {
+			b.SkillTokens = append(b.SkillTokens, agents.SkillTokens{Conversation: id, Model: k.Model, Minute: time.Unix(k.Minute, 0).UTC(), Skill: k.Skill, Tokens: t})
 		}
 		// A turn goes where its conversation's replies go, and says only
 		// that work started.
@@ -754,6 +821,7 @@ type savedConv struct {
 	Skills  []savedSkill  `json:"skills,omitempty"`
 	Turns   []savedTurn   `json:"turns,omitempty"`
 	Model   string        `json:"model,omitempty"`
+	Sub     bool          `json:"sub,omitempty"`
 	Last    time.Time     `json:"last"`
 }
 
@@ -775,6 +843,7 @@ type savedTurn struct {
 
 type savedBucket struct {
 	Model  string `json:"model"`
+	Sub    bool   `json:"sub,omitempty"`
 	Minute int64  `json:"minute"`
 	agents.Tokens
 }
@@ -782,7 +851,7 @@ type savedBucket struct {
 func (s *Shipper) save() error {
 	out := saved{Version: stateVersion, Files: s.files, Known: s.known, Sent: s.sent, Active: map[string]savedConv{}}
 	for id, c := range s.convs {
-		sc := savedConv{Last: c.Last, Model: c.Model}
+		sc := savedConv{Last: c.Last, Model: c.Model, Sub: c.Sub}
 		for k, n := range c.Uses {
 			sc.Uses = append(sc.Uses, savedUse{UseKey: k, Count: n})
 		}
@@ -797,7 +866,7 @@ func (s *Shipper) save() error {
 			sc.Seen = append(sc.Seen, k)
 		}
 		for k, t := range c.Buckets {
-			sc.Buckets = append(sc.Buckets, savedBucket{Model: k.Model, Minute: k.Minute, Tokens: t})
+			sc.Buckets = append(sc.Buckets, savedBucket{Model: k.Model, Sub: k.Sub, Minute: k.Minute, Tokens: t})
 		}
 		out.Active[id] = sc
 	}
@@ -838,7 +907,7 @@ func (s *Shipper) load() error {
 	}
 	for id, sc := range in.Active {
 		c := NewConv()
-		c.Last, c.Model = sc.Last, sc.Model
+		c.Last, c.Model, c.Sub = sc.Last, sc.Model, sc.Sub
 		for _, su := range sc.Uses {
 			c.Uses[su.UseKey] = su.Count
 		}
@@ -856,7 +925,7 @@ func (s *Shipper) load() error {
 			s.owner[k] = id
 		}
 		for _, sb := range sc.Buckets {
-			c.Buckets[BucketKey{Model: sb.Model, Minute: sb.Minute}] = sb.Tokens
+			c.Buckets[BucketKey{Model: sb.Model, Sub: sb.Sub, Minute: sb.Minute}] = sb.Tokens
 		}
 		s.convs[id] = c
 	}
@@ -868,7 +937,7 @@ func (s *Shipper) load() error {
 
 // stateVersion counts the rules a shipper posts under. A place kept under
 // earlier rules is read again where the new ones post more.
-const stateVersion = 4
+const stateVersion = 5
 
 // installedMark is where the shipper remembers the installed plugins tally
 // last took.
@@ -881,8 +950,9 @@ const Reread = 31 * 24 * time.Hour
 // reread makes the next round read again every Claude Code transcript and
 // Ion conversation written to within Reread, from the start: version 2
 // posts a plugin's use off the route, which earlier rules counted and kept;
-// version 3 posts turns, and version 4 the tokens each skill drove, which
-// earlier rules did not read. Every active conversation is built again from
+// version 3 posts turns, version 4 the tokens each skill drove, and
+// version 5 places each Claude Code reply by its sign-in, which earlier
+// rules did not read. Every active conversation is built again from
 // its transcript, since one it holds has claimed replies whose skill it
 // never read; a reply is still counted once. Every record is an upsert of a
 // whole minute, so what tally already took lands as it was.
