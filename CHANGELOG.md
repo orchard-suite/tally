@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.11.0](https://github.com/orchard-suite/tally/compare/v1.10.0...v1.11.0) (2026-12-03)
+
+### Features
+
+* **tally:** split a machine's usage by sign-in ([51fe265](https://github.com/orchard-suite/tally/commit/51fe265edf01158ed19ff1c63a888c0a604151f7))
+
 ## [1.10.0](https://github.com/orchard-suite/tally/compare/v1.9.0...v1.10.0) (2026-12-03)
 
 ### Features
