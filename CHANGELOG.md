@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.10.0](https://github.com/orchard-suite/tally/compare/v1.9.0...v1.10.0) (2026-12-03)
+
+### Features
+
+* **tally:** price what each skill costs ([6227959](https://github.com/orchard-suite/tally/commit/62279591b0294d185be2decf14323e4fe2da9d71))
+
 ## [1.9.0](https://github.com/orchard-suite/tally/compare/v1.8.2...v1.9.0) (2026-12-03)
 
 ### Features
