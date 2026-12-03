@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.9.0](https://github.com/orchard-suite/tally/compare/v1.8.2...v1.9.0) (2026-12-03)
+
+### Features
+
+* **tally:** show who used the claude pool ([78eef17](https://github.com/orchard-suite/tally/commit/78eef1795ec17ea9e0588a571d4bdfaf19a1c91f))
+
 ## [1.8.2](https://github.com/orchard-suite/tally/compare/v1.8.1...v1.8.2) (2026-12-02)
 
 ### Bug Fixes
