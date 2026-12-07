@@ -62,6 +62,13 @@ features:
   status: released
   surfaces:
     jobs: [azure, billed]
+- id: cost-ledger
+  title: Cloud cost by day and meter
+  area: statement
+  status: released
+  surfaces:
+    api: ["GET /v1/cost/days", "GET /v1/cost/diff", "GET /v1/cost/months", "POST /mcp"]
+    jobs: [cost]
 - id: power-cost
   title: Power cost by namespace
   area: statement

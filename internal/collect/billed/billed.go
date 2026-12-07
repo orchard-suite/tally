@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/orchard-suite/platformkit/orrery"
+	"github.com/orchard-suite/platformkit/v3/orrery"
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/orchard-suite/tally/internal/collect"

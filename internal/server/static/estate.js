@@ -236,7 +236,7 @@
       }
       if (k === "ai") aiSection(b, c, mv.ai, months, plans, pools, money);
       else if (k === "power") powerSection(b, c, mv.power, money);
-      else if (k === "cloud") { cloudSection(b, c, mv.cloud, money); if (b.rightsizing) advisorBlock(document.getElementById("cloud"), b.rightsizing.advisor || [], money); }
+      else if (k === "cloud") { cloudSection(b, c, mv.cloud, money); movedBlock(document.getElementById("cloud"), money); if (b.rightsizing) advisorBlock(document.getElementById("cloud"), b.rightsizing.advisor || [], money); }
       else if (k === "ci") ciSection(b, c, mv.ci, money);
       items.push({ view: "estate", id: k, label: NAMES[k], value: money(c.per_month, { whole: true }), share: total ? c.per_month / total : 0, color: COLORS[k] });
     });
@@ -333,6 +333,33 @@
       });
       parent.appendChild(more);
     }
+  }
+
+  // ---------- what moved, from the cost ledger
+
+  // Each account's last month against the month before, by service, with
+  // what price moved and what use moved. Absent when the ledger is off.
+  function movedBlock(parent, money) {
+    if (!parent) return;
+    var box = el("div", "moved");
+    parent.appendChild(box);
+    T.getJSON("/v1/cost/months").then(function (r) {
+      var seen = {};
+      var accounts = (r.months || []).map(function (m) { return m.account; }).filter(function (a) { if (seen[a]) return false; seen[a] = true; return true; });
+      return Promise.all(accounts.map(function (a) { return T.getJSON("/v1/cost/diff?by=service&scope=" + encodeURIComponent(a)); }));
+    }).then(function (diffs) {
+      diffs.forEach(function (d) {
+        var open = Object.keys(d.final || {}).some(function (k) { return !d.final[k]; });
+        sub(box, "What moved, " + d.before_period.from.slice(0, 7) + " to " + d.after_period.from.slice(0, 7), handle(d.scope.split("/").pop()) + (open ? ", not final" : ""));
+        var most = Math.max(0.01, sum(d.lines, function (l) { return Math.abs(l.change); }));
+        lines(box, d.lines, 6, function (l) {
+          var parts = [];
+          if (Math.abs(l.price_effect) >= 0.01) parts.push("price " + fmt.delta(l.price_effect));
+          if (Math.abs(l.quantity_effect) >= 0.01) parts.push("use " + fmt.delta(l.quantity_effect));
+          return { name: l.service || "(none)", sub: l.state === "moved" ? parts.join(", ") : l.state, share: Math.abs(l.change) / most, value: fmt.delta(l.change), vsub: money(l.after) };
+        }, function (rest) { return rest.length + " more, " + fmt.delta(sum(rest, function (l) { return l.change; })); });
+      });
+    }).catch(function (e) { if (e.status !== 404) T.error(e); });
   }
 
   // ---------- AI

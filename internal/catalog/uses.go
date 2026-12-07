@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/orchard-suite/platformkit/orrery"
+	"github.com/orchard-suite/platformkit/v3/orrery"
 
 	"github.com/orchard-suite/tally/internal/agents"
 	"github.com/orchard-suite/tally/internal/collect"

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/orchard-suite/platformkit/faro"
+	"github.com/orchard-suite/platformkit/v3/faro"
 
 	"github.com/orchard-suite/tally/internal/agents"
 	"github.com/orchard-suite/tally/internal/collect"

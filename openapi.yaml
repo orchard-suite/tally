@@ -13,7 +13,9 @@ info:
     shipper posts (POST /v1/usage) and answers what one of its agent runs
     cost (GET /v1/runs/{run}), let in by the machine's bearer token alone.
     It also serves the series a dashboard draws (GET /v1/views/{view}), let
-    in by a view token that sees only the machines it names.
+    in by a view token that sees only the machines it names, and the cost
+    ledger (GET /v1/cost/*, and its MCP tools at /mcp), let in by a cost
+    token.
 
     Every error is a plain text message, one line long.
 tags:
@@ -458,6 +460,102 @@ paths:
           description: Withdrawn.
         "401": { $ref: "#/components/responses/UnknownToken" }
         "500": { $ref: "#/components/responses/Failed" }
+  /v1/cost/days:
+    get:
+      operationId: getCostDays
+      tags: [costs]
+      summary: A scope's cost each day of a month
+      description: |
+        The cost ledger's rows for a scope, summed each day of one month at
+        one level, with the month's totals and whether the provider has
+        closed it. Answered on the session port to a person and on the API
+        port to a cost token. Only served when the cost ledger is on.
+      security:
+        - frontDoor: []
+        - costToken: []
+      parameters:
+        - { $ref: "#/components/parameters/Scope" }
+        - { $ref: "#/components/parameters/Month" }
+        - { $ref: "#/components/parameters/By" }
+      responses:
+        "200":
+          description: The month by day.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CostDays" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnknownToken" }
+        "404": { $ref: "#/components/responses/CostUnknown" }
+        "500": { $ref: "#/components/responses/Failed" }
+  /v1/cost/diff:
+    get:
+      operationId: getCostDiff
+      tags: [costs]
+      summary: What moved between two periods of a scope
+      description: |
+        The total change between two periods, and each line at one level
+        with what its price moved and what its quantity moved, which add up
+        to its change, marked new, gone, moved, or held, largest change
+        first. A meter used in both periods splits as (new unit price - old
+        unit price) x new quantity, and the rest is quantity; a meter in
+        one period alone moved by quantity; a charge with no quantity moved
+        by price. A coarser level sums its meters' parts.
+      security:
+        - frontDoor: []
+        - costToken: []
+      parameters:
+        - { $ref: "#/components/parameters/Scope" }
+        - name: before
+          in: query
+          description: The earlier period, YYYY-MM, last, or YYYY-MM-DD..YYYY-MM-DD. The month before after when left out.
+          schema: { type: string }
+        - name: after
+          in: query
+          description: The later period, YYYY-MM, current, last, or YYYY-MM-DD..YYYY-MM-DD. Last month when left out.
+          schema: { type: string }
+        - { $ref: "#/components/parameters/By" }
+        - name: cost
+          in: query
+          description: effective (amortized, the default) or billed.
+          schema: { type: string, enum: [effective, billed] }
+      responses:
+        "200":
+          description: The difference.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CostDiff" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnknownToken" }
+        "404": { $ref: "#/components/responses/CostUnknown" }
+        "500": { $ref: "#/components/responses/Failed" }
+  /v1/cost/months:
+    get:
+      operationId: getCostMonths
+      tags: [costs]
+      summary: Which months the ledger holds and whether each is final
+      security:
+        - frontDoor: []
+        - costToken: []
+      parameters:
+        - name: account
+          in: query
+          description: An account id such as /subscriptions/<id>. Every account when left out.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Each account's months, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [months]
+                properties:
+                  months:
+                    type: array
+                    items: { $ref: "#/components/schemas/CostMonth" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnknownToken" }
+        "404": { $ref: "#/components/responses/CostUnknown" }
 components:
   securitySchemes:
     frontDoor:
@@ -473,11 +571,35 @@ components:
       type: http
       scheme: bearer
       description: A machine's shipping token. Tally keeps only its SHA-256 and knows the machine by it.
+    costToken:
+      type: http
+      scheme: bearer
+      description: A cost reader's token, such as a budget agent's, on the API port. Tally keeps only its SHA-256 (COST_TOKENS). It reads the cost ledger and nothing else.
     viewToken:
       type: http
       scheme: bearer
       description: A dashboard's view token. Tally keeps only its SHA-256 and the machines it sees (VIEW_TOKENS).
   parameters:
+    Scope:
+      name: scope
+      in: query
+      required: true
+      description: |
+        What the question is about: an account, group, or resource by the
+        provider's id (/subscriptions/<id>, /subscriptions/<id>/resourceGroups/<name>,
+        or a resource id), a catalog entity as blueprint:key, or
+        program:<key>, every catalog entity that names the program.
+      schema: { type: string }
+    Month:
+      name: month
+      in: query
+      description: YYYY-MM, current (the default), or last.
+      schema: { type: string }
+    By:
+      name: by
+      in: query
+      description: The level each line is at; meter, one meter on one resource, by default.
+      schema: { type: string, enum: [service, group, resource, meter] }
     Zone:
       name: tz
       in: query
@@ -519,12 +641,109 @@ components:
       content:
         text/plain:
           schema: { $ref: "#/components/schemas/Error" }
+    CostUnknown:
+      description: The cost ledger is off, or holds no cost for the scope.
+      content:
+        text/plain:
+          schema: { $ref: "#/components/schemas/Error" }
     Failed:
       description: The store could not be read or written.
       content:
         text/plain:
           schema: { $ref: "#/components/schemas/Error" }
   schemas:
+    CostLine:
+      type: object
+      description: A scope's cost at one level; only the fields the level names are set. Quantity and unit are set at the meter level alone.
+      required: [currency, billed_cost, effective_cost, usage_cost]
+      properties:
+        day: { type: string, format: date-time }
+        service: { type: string }
+        group: { type: string, description: The provider's group id, such as a resource group's. }
+        resource: { type: string }
+        resource_name: { type: string }
+        entity: { type: string, description: The catalog entity the resource is, blueprint:key, when the catalog holds it. }
+        meter: { type: string }
+        unit: { type: string }
+        currency: { type: string }
+        quantity: { type: number }
+        billed_cost: { type: number }
+        effective_cost: { type: number, description: Amortized cost. }
+        usage_cost: { type: number, description: The part of effective_cost charged by use, against fixed and one-time charges. }
+        commitments: { type: array, items: { type: string }, description: The reservations and savings plans that covered it. }
+    CostDays:
+      type: object
+      required: [scope, month, by, final, billed_cost, effective_cost, currency, lines]
+      properties:
+        scope: { type: string }
+        month: { type: string }
+        by: { type: string }
+        final: { type: boolean, description: The provider has closed the month for every account in the scope. }
+        billed_cost: { type: number }
+        effective_cost: { type: number }
+        currency: { type: string }
+        through: { type: string, format: date-time, description: The last day the ledger holds. }
+        lines: { type: array, items: { $ref: "#/components/schemas/CostLine" } }
+    CostPeriod:
+      type: object
+      required: [from, to]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time, description: The day after the last one. }
+    CostChange:
+      type: object
+      required: [currency, state, before, after, change, price_effect, quantity_effect]
+      properties:
+        service: { type: string }
+        group: { type: string }
+        resource: { type: string }
+        resource_name: { type: string }
+        entity: { type: string }
+        meter: { type: string }
+        unit: { type: string }
+        currency: { type: string }
+        state: { type: string, enum: [new, gone, moved, held] }
+        before: { type: number }
+        after: { type: number }
+        change: { type: number }
+        price_effect: { type: number }
+        quantity_effect: { type: number }
+        before_quantity: { type: number }
+        after_quantity: { type: number }
+        before_unit_price: { type: number }
+        after_unit_price: { type: number }
+        commitments_before: { type: array, items: { type: string } }
+        commitments_after: { type: array, items: { type: string } }
+    CostDiff:
+      type: object
+      required: [scope, before_period, after_period, by, cost, before, after, change, price_effect, quantity_effect, lines, final]
+      properties:
+        scope: { type: string }
+        before_period: { $ref: "#/components/schemas/CostPeriod" }
+        after_period: { $ref: "#/components/schemas/CostPeriod" }
+        by: { type: string }
+        cost: { type: string, enum: [effective, billed] }
+        before: { type: number }
+        after: { type: number }
+        change: { type: number }
+        price_effect: { type: number }
+        quantity_effect: { type: number }
+        lines: { type: array, items: { $ref: "#/components/schemas/CostChange" } }
+        final:
+          type: object
+          additionalProperties: { type: boolean }
+          description: For each month either period touches, whether the provider has closed it.
+    CostMonth:
+      type: object
+      required: [provider, account, month, final, rows, read_at]
+      properties:
+        provider: { type: string }
+        account: { type: string }
+        month: { type: string }
+        final: { type: boolean }
+        rows: { type: integer }
+        read_at: { type: string, format: date-time }
+        final_at: { type: string, format: date-time }
     Error:
       type: string
       description: A one-line message for a person, ending in a newline.

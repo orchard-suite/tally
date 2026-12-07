@@ -1,0 +1,183 @@
+package catalog
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/orchard-suite/platformkit/v3/orrery"
+
+	"github.com/orchard-suite/tally/internal/collect"
+	"github.com/orchard-suite/tally/internal/ledger"
+)
+
+// The fields tally writes on each account's entity, under the catalog's
+// money names: a whole count of cents.
+const (
+	LastMonthField      = "cost_last_month_cents"
+	MonthToDateField    = "cost_month_to_date_cents"
+	MonthlyAverageField = "cost_monthly_average_cents"
+	CostUpdatedField    = "cost_updated"
+	// CostScope is the scope of tally's cost runs on the hub.
+	CostScope = "tally-cost"
+)
+
+// Costs is the catalog as the cost ledger reads and writes it: it maps
+// each provider id to the entity that holds it in a field (resource_id
+// unless COST_CATALOG_FIELD names another) on the blueprints
+// COST_CATALOG_BLUEPRINTS lists, finds a program's entities, and writes
+// each account's summary onto its entity in enrich mode.
+type Costs struct {
+	reader     *orrery.Client
+	writer     *orrery.Client
+	blueprints []string
+	field      string
+	inst       *collect.Instruments
+	log        *slog.Logger
+	offered    map[string]bool
+}
+
+// CostsFromEnv builds it from ORRERY_URL, ORRERY_READ_TOKEN, and
+// COST_CATALOG_BLUEPRINTS, or nil when any is unset. ORRERY_TOKEN, a
+// source token, lets it write the summaries too.
+func CostsFromEnv(log *slog.Logger, inst *collect.Instruments) *Costs {
+	base, read := os.Getenv("ORRERY_URL"), os.Getenv("ORRERY_READ_TOKEN")
+	var blueprints []string
+	for _, b := range strings.Split(os.Getenv("COST_CATALOG_BLUEPRINTS"), ",") {
+		if b = strings.TrimSpace(b); b != "" {
+			blueprints = append(blueprints, b)
+		}
+	}
+	if base == "" || read == "" || len(blueprints) == 0 {
+		log.Info("cost catalog off", "reason", "ORRERY_URL, ORRERY_READ_TOKEN, and COST_CATALOG_BLUEPRINTS are not all set")
+		return nil
+	}
+	c := &Costs{reader: orrery.New(base, read, orrery.WithLogger(log)), blueprints: blueprints, field: "resource_id", inst: inst, log: log, offered: map[string]bool{}}
+	if f := os.Getenv("COST_CATALOG_FIELD"); f != "" {
+		c.field = f
+	}
+	if token := os.Getenv("ORRERY_TOKEN"); token != "" {
+		c.writer = orrery.New(base, token, orrery.WithLogger(log))
+	} else {
+		log.Info("cost summaries not written", "reason", "ORRERY_TOKEN is unset")
+	}
+	return c
+}
+
+// IDs maps each provider id to its entity.
+func (c *Costs) IDs(ctx context.Context) (map[string]string, error) {
+	out := map[string]string{}
+	for _, b := range c.blueprints {
+		records, err := c.reader.Entities(ctx, orrery.Query{Blueprint: b})
+		c.inst.Upstream(ctx, Upstream, outcome(err))
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range records {
+			if id := strings.ToLower(strings.TrimSuffix(r.String(c.field), "/")); id != "" {
+				out[id] = r.Blueprint + ":" + r.Key
+			}
+		}
+	}
+	return out, nil
+}
+
+// Program lists the entities on the cost blueprints that relate to the
+// program, either way.
+func (c *Costs) Program(ctx context.Context, key string) ([]string, error) {
+	filter, _ := json.Marshal(map[string]string{"relatedTo": "program:" + key})
+	var out []string
+	for _, b := range c.blueprints {
+		var page struct {
+			Entities []orrery.Record `json:"entities"`
+		}
+		v := url.Values{"blueprint": {b}, "limit": {"2000"}, "filter": {string(filter)}}
+		err := c.reader.Call(ctx, "GET", "/v1/entities?"+v.Encode(), nil, &page)
+		c.inst.Upstream(ctx, Upstream, outcome(err))
+		if err != nil {
+			return nil, fmt.Errorf("program %s: %w", key, err)
+		}
+		for _, r := range page.Entities {
+			out = append(out, r.Blueprint+":"+r.Key)
+		}
+	}
+	return out, nil
+}
+
+// SummaryEntities shapes each account's summary into an enrich write on
+// the entity that holds the account, skipping an account the catalog
+// does not hold.
+func SummaryEntities(summaries []ledger.Summary, entityOf map[string]string, extra map[string]map[string]any, at time.Time) []orrery.Entity {
+	var out []orrery.Entity
+	for _, s := range summaries {
+		e := entityOf[s.Account]
+		blueprint, key, ok := strings.Cut(e, ":")
+		if !ok {
+			continue
+		}
+		fields := map[string]any{
+			LastMonthField:      ledger.Cents(s.LastMonth),
+			MonthToDateField:    ledger.Cents(s.MonthToDate),
+			MonthlyAverageField: ledger.Cents(s.MonthlyAverage),
+			CostUpdatedField:    at.UTC().Format(time.RFC3339),
+		}
+		for k, v := range extra[s.Account] {
+			fields[k] = v
+		}
+		out = append(out, orrery.Entity{Blueprint: blueprint, Key: key, Fields: fields})
+	}
+	return out
+}
+
+func money(title, description, currency string) map[string]any {
+	return map[string]any{"type": "number", "title": title, "description": description,
+		"format": map[string]any{"kind": "currency", "currency": currency, "minor": true}}
+}
+
+// CostFields are the fields tally offers on an account's blueprint.
+func CostFields(currency string) map[string]any {
+	return map[string]any{
+		LastMonthField:      money("Cost last month", "Last month's effective (amortized) cost, from the provider's cost rows. Written by tally.", currency),
+		MonthToDateField:    money("Cost this month", "This month's effective cost so far. Written by tally.", currency),
+		MonthlyAverageField: money("Average monthly cost", "The average effective cost of the whole months of the last year. Written by tally.", currency),
+		CostUpdatedField:    map[string]any{"type": "datetime", "title": "Cost updated", "description": "When tally last wrote the account's cost."},
+	}
+}
+
+// Write offers the fields on each blueprint written and writes the
+// entities in enrich mode: tally never creates an account.
+func (c *Costs) Write(ctx context.Context, entities []orrery.Entity, fields map[string]any, at time.Time) error {
+	if c.writer == nil || len(entities) == 0 {
+		return nil
+	}
+	for _, e := range entities {
+		if c.offered[e.Blueprint] {
+			continue
+		}
+		_, err := c.writer.OfferBlueprints(ctx, []orrery.Blueprint{{"id": e.Blueprint, "title": e.Blueprint, "fields": fields}})
+		c.inst.Upstream(ctx, Upstream, outcome(err))
+		if err != nil {
+			return fmt.Errorf("offer %s fields: %w", e.Blueprint, err)
+		}
+		c.offered[e.Blueprint] = true
+	}
+	res, err := c.writer.Incremental(ctx, CostScope, func(add func(orrery.Entity) error) error {
+		for _, e := range entities {
+			if err := add(e); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, orrery.EnrichOnly(), orrery.RunObservedAt(at))
+	c.inst.Upstream(ctx, Upstream, outcome(err))
+	if err != nil {
+		return err
+	}
+	c.log.InfoContext(ctx, "account costs written", "accounts", len(entities), "updated", res.Counts.Updated, "unchanged", res.Counts.Unchanged, "rejected", res.Counts.Rejected)
+	return nil
+}

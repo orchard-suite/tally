@@ -133,6 +133,23 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   a minute posts their sum, since tally takes a minute whole.
   `tally ship reset` withdraws all the machine posted (`DELETE /v1/usage`)
   and starts over.
+- `internal/ledger` is the cost ledger (ORC-4015): cloud cost as daily
+  rows in FOCUS columns (`Row`), in tally's own Postgres
+  (`COST_DATABASE_URL`, the only Postgres store; the agent store is still
+  SQLite). A cloud is a `Source` adapter, and no provider's field name
+  reaches the package; `internal/collect/azure/details.go` is Azure's. A
+  month is swapped whole per read and is final only when the provider
+  closes it; turning final saves `cost.period_closed` in the same
+  transaction (`cost_outbox`), and `internal/collect/cost` hands it to the
+  broker (platformkit `events`). Only the copy holding the ledger's lead
+  (`Store.Lead`) reads clouds or sends events. `Answers` is what the API
+  and the MCP tools ask (`Days`, `Diff`), resolving a scope through
+  `Within`; `Diff` is pure, works at the meter, and rolls up. Tests that
+  touch Postgres use `ledgertest`, which starts a throwaway server from
+  the Postgres binaries on PATH or uses `TALLY_TEST_DATABASE_URL`.
+- `internal/costmcp` is the cost MCP server, on the API port at `/mcp`
+  behind a cost token (`COST_TOKENS`); every tool answers what a route
+  answers, from `ledger.Answers`.
 - `internal/collect/intune` enrolls a managed fleet: it reads the run
   states of the Intune scripts `SHIP_INTUNE` names through Graph, takes the
   `tally-ship=<sha256>` line each machine's run printed, and hands the
@@ -182,6 +199,8 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   and `X-Forwarded-Groups`, so only Traefik may reach it. The API port
   (8081) is `/healthz`, `POST /v1/usage`, `DELETE /v1/usage`, by
   which a shipper withdraws all its machine posted, and
+  `GET /v1/cost/days`, `GET /v1/cost/diff`, and `GET /v1/cost/months`
+  and the MCP tools at `/mcp` to a cost token,
   `GET /v1/machine/headroom`, what an app on a machine can draw on
   (`pool.Machine`: the rotation, the pools that apply to its models, and
   one number for how close it is to nothing), and `GET /v1/runs/{run}`,

@@ -23,6 +23,7 @@ turns on from configuration, so it fits any organization.
 | `vantage` | `VANTAGE_URL` with `VANTAGE_TOKEN`, a hub token whose person sees every item the estate's agents work, and the `agents` collector on | A Vantage hub's change feed (`GET /api/v1/changes`) from where it left off: each claim a run made, with its run id, item, and agent; then each claimed item's scope (read again a day later, or when the item is scoped again) and the scope tree. Kept in the agent store | Feeds spend by item, program, and department below |
 | `subscriptions` | `USAGE_PROBE_ACCOUNTS` | The usage limits of every signed-in AI subscription account, through the provider's CLI, and the Claude build-account rotation. This is usage-probe, moved whole; see below. | `llm_quota_*` and `llm_rotation_*`, pushed under the service name `usage-probe` |
 | `runners` | `PROMETHEUS_URL` with `RUNNERS_NAMESPACE` (where the job pods run) and `RUNNERS_FORGE` (`github` for Actions Runner Controller, `gitlab` for GitLab's Kubernetes executor); `RUNNERS_NODES` (a pattern naming the pool's own nodes, such as `aks-ci-.*`) with `RUNNERS_NODE_PRICE` (one node an hour) when the pool has its own nodes; `GITLAB_URL` and `GITLAB_TOKEN` (`read_api`) to name GitLab projects | Over `RUNNERS_WINDOW` (7d): each repository's job pods, how long they ran and what CPU and memory they requested (sidecars included), the repository named from the runner set's listener gauges or the GitLab project; and the pool: its own nodes' hours, or its namespace's average share of the cluster's requests | Feeds the CI view below |
+| `cost` | `COST_DATABASE_URL` (a Postgres database of tally's own) and at least one cloud: `COST_AZURE=on` with the Azure identity's environment | Each account's cost as daily rows down to the meter, in FOCUS columns, kept for 13 months or more; see The cost ledger | `tally.cost.rows` by `mapped`, `tally.cost.events.waiting` |
 | `actions` | `GITHUB_BILLING` (`user:<name>,org:<name>,...`) with `GITHUB_BILLING_TOKEN`, a token that reads those accounts' billing | GitHub's billing usage for Actions, by day, repository, and SKU, this month and last, every `GITHUB_BILLING_INTERVAL` (2h): minutes, list price, and what is owed after included minutes | Feeds the CI view below |
 
 From those, `tally.estate.cost_per_month` by `category` (`power`, `cloud`,
@@ -377,6 +378,74 @@ proportion to what its calls cost at API prices, is
 `GET /v1/gateway/keys?month=2026-10`. A key names a person or an app, so
 only `DETAIL_ROLE` sees it, on the board and on the wire.
 
+### The cost ledger
+
+The `cost` collector keeps each cloud account's cost as rows (Orchard
+decision 4015): one row per day, account, resource, service, and meter,
+with the billed cost, the effective (amortized) cost, the quantity, and
+the unit prices, in the columns of FOCUS, the FinOps Foundation's open
+billing specification. Names FOCUS does not define carry its `x_` prefix
+(`x_group_id`, the container between account and resource, such as an
+Azure resource group; `x_entity`, the catalog entity the row bills). The
+rows live in tally's own Postgres database (`COST_DATABASE_URL`), kept for
+`COST_KEEP_MONTHS` (13) whole months before this one.
+
+Each cloud is an adapter (`ledger.Source`) that maps its own export to the
+rows; no provider's field name reaches `internal/ledger`. Azure is the
+first: it asks Cost Management for each subscription's cost details
+report, actual and amortized, and reads billed cost, quantity, and prices
+from the actual one and effective cost from the amortized one. The
+identity needs Cost Management Reader on each subscription. A month is
+final once it has ended and every line names the invoice that billed it,
+which Azure writes once the invoice is issued; until then it is read again
+every round.
+
+Each round (`COST_INTERVAL`, 6h), on the one copy that holds the ledger's
+lead in Postgres, it reads this month and last month until each is final,
+and up to three older months, so a first fill spreads over a few rounds.
+A month is swapped whole for each read. When a month turns final, the
+event `cost.period_closed` (a CloudEvents envelope, subject the account's
+id, data its month, provider, entity, row count, and billed and effective totals) is saved with the
+month in the same transaction and handed to the estate's broker
+(`COST_BROKER=servicebus`, `COST_BROKER_NAMESPACE`, `COST_BROKER_TOPIC`,
+signed in as the Azure identity) every half minute until the broker takes
+it. A review starts from that event, never from a date on a calendar.
+Without a broker the events wait in the ledger, counted by
+`tally.cost.events.waiting`.
+
+With `ORRERY_URL`, `ORRERY_READ_TOKEN`, and `COST_CATALOG_BLUEPRINTS` (the
+blueprints whose entities hold a provider id in `COST_CATALOG_FIELD`,
+`resource_id`, such as `azure_subscription,azure_resource_group,azure_resource`),
+each row names the entity it bills, and a row the catalog does not hold is
+counted as unmapped. With `ORRERY_TOKEN` too, each account's entity gets
+`cost_last_month_cents`, `cost_month_to_date_cents`, and
+`cost_monthly_average_cents` (the whole months of the last year), by
+effective cost, and `cost_updated`, written in enrich mode in the scope
+`tally-cost`.
+
+The ledger answers three questions, on the board's session port to a
+person and on the API port to a cost token (`COST_TOKENS`,
+`name=<sha256 hex of its token>,...`), as JSON routes and as MCP tools at
+`/mcp`:
+
+| Question | Route | MCP tool |
+| --- | --- | --- |
+| A scope's cost each day of a month, by service, group, resource, or meter | `GET /v1/cost/days?scope=&month=&by=` | `cost_days` |
+| What moved between two periods, each line split into price and quantity and marked new, gone, moved, or held | `GET /v1/cost/diff?scope=&before=&after=&by=&cost=` | `cost_diff` |
+| Which months are final | `GET /v1/cost/months?account=` | `cost_months` |
+
+A scope is an account, a group, or a resource by the provider's id
+(`/subscriptions/<id>`, `/subscriptions/<id>/resourceGroups/<name>`), a
+catalog entity (`blueprint:key`), or `program:<key>`, every entity on the
+cost blueprints that relates to the program. A month is `YYYY-MM`,
+`current`, or `last`; a period is a month or `YYYY-MM-DD..YYYY-MM-DD`. A
+difference compares last month with the month before unless it names
+periods. A meter used in both periods splits as (new unit price - old
+unit price) x new quantity, and the rest is quantity; a meter in one
+period alone moved by quantity; a charge with no quantity moved by price;
+a coarser line sums its meters' parts. The board's Cloud section shows
+each account's last month against the month before, by service.
+
 ### Cost on the catalog
 
 With `ORRERY_URL`, `ORRERY_TOKEN` (an Orrery source token), and `ORRERY_CLUSTER` set, and the
@@ -538,6 +607,12 @@ page's telemetry goes through `POST /api/telemetry` as the Faro app
 | `TIMEZONE` | `UTC` | The IANA zone tally's days and months begin in, such as `America/Chicago`: the estate's calendar months, and the board's days and months, wherever the viewer is |
 | `CLUSTER_HOSTS` | every powered host | The hosts whose power the namespaces share |
 | `AZURE_COST` | off | `on` reads Cost Management with the Azure identity |
+| `COST_DATABASE_URL`, `COST_DATABASE_AUTH` | off, `password` | The cost ledger's Postgres database; `azure` signs in as the Azure identity, with no password |
+| `COST_AZURE` | off | `on` reads each subscription's cost details into the ledger |
+| `COST_INTERVAL`, `COST_KEEP_MONTHS` | `6h`, `13` | How often the ledger reads its clouds; how many whole months before this one it keeps, 13 or more |
+| `COST_BROKER`, `COST_BROKER_NAMESPACE`, `COST_BROKER_TOPIC` | off | `servicebus` sends `cost.period_closed` to that Service Bus topic as the Azure identity |
+| `COST_CATALOG_BLUEPRINTS`, `COST_CATALOG_FIELD` | off, `resource_id` | The catalog blueprints whose entities hold a provider id, and the field it is in |
+| `COST_TOKENS` | empty | `name=<sha256 hex of its token>,...`: who may read the cost ledger on the API port and its MCP tools |
 | `K8S_WINDOW`, `K8S_HEADROOM`, `K8S_INTERVAL` | `7d`, `0.3`, `15m` | The window workloads' use is read over; the headroom above use a size keeps (servers too); how often the workloads are read |
 | `K8S_MANAGED` | `kube-system,aks-*` | Namespace patterns the platform sizes, comma-separated: judged, but kept apart and out of the totals |
 | `MACHINES`, `MACHINES_SKIP`, `MACHINES_WINDOW` | off, empty, `7d` | `on` right-sizes servers from Prometheus; the hosts to leave out; the window their use is over |

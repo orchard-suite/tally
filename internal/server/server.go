@@ -18,13 +18,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/orchard-suite/platformkit/door"
-	"github.com/orchard-suite/platformkit/telemetry"
+	"github.com/orchard-suite/platformkit/v3/door"
+	"github.com/orchard-suite/platformkit/v3/telemetry"
 
 	"github.com/orchard-suite/tally/internal/agents"
 	"github.com/orchard-suite/tally/internal/collect"
 	"github.com/orchard-suite/tally/internal/collect/promapi"
 	"github.com/orchard-suite/tally/internal/estate"
+	"github.com/orchard-suite/tally/internal/ledger"
 	"github.com/orchard-suite/tally/internal/pool"
 
 	// The board's day is the viewer's, named by zone; the image has no
@@ -76,6 +77,11 @@ type Config struct {
 	// Zone is where the board's days and months begin, unless a request
 	// names another.
 	Zone *time.Location
+	// Ledger, when set, answers the cost ledger's questions: on the board,
+	// and on the API port to a cost token.
+	Ledger *ledger.Answers
+	// CostTokens are the cost readers' tokens, by sha256 hex.
+	CostTokens map[string]string
 }
 
 // Server is the board.
@@ -159,6 +165,9 @@ func (s *Server) Session() http.Handler {
 	handle("GET /v1/agents/orchestration", s.agentOrchestration)
 	handle("GET /v1/pools", s.pools)
 	handle("GET /v1/gateway/keys", s.gatewayKeys)
+	handle("GET /v1/cost/days", s.costDays)
+	handle("GET /v1/cost/diff", s.costDiff)
+	handle("GET /v1/cost/months", s.costMonths)
 	mux.Handle("POST /api/telemetry", s.gate.Wrap(s.relay))
 	return telemetry.Handler(mux, "session")
 }
@@ -180,6 +189,12 @@ func (s *Server) API() http.Handler {
 		mux.HandleFunc("GET /v1/machine/headroom", s.machineHeadroom)
 		mux.HandleFunc("GET /v1/runs/{run}", s.cfg.Agents.RunPrice)
 		mux.HandleFunc("GET /v1/views/{view}", s.cfg.Agents.View)
+	}
+	if s.cfg.Ledger != nil {
+		mux.HandleFunc("GET /v1/cost/days", s.costReader(s.costDays))
+		mux.HandleFunc("GET /v1/cost/diff", s.costReader(s.costDiff))
+		mux.HandleFunc("GET /v1/cost/months", s.costReader(s.costMonths))
+		mux.Handle("/mcp", s.costMCP())
 	}
 	return telemetry.Handler(mux, "api")
 }

@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/orchard-suite/platformkit/faro"
-	"github.com/orchard-suite/platformkit/telemetry"
+	"github.com/orchard-suite/platformkit/v3/faro"
+	"github.com/orchard-suite/platformkit/v3/telemetry"
 
 	"github.com/orchard-suite/tally/internal/agents"
 	"github.com/orchard-suite/tally/internal/catalog"
@@ -26,6 +26,7 @@ import (
 	"github.com/orchard-suite/tally/internal/collect/aispend"
 	"github.com/orchard-suite/tally/internal/collect/azure"
 	"github.com/orchard-suite/tally/internal/collect/billed"
+	"github.com/orchard-suite/tally/internal/collect/cost"
 	"github.com/orchard-suite/tally/internal/collect/gateway"
 	"github.com/orchard-suite/tally/internal/collect/intune"
 	"github.com/orchard-suite/tally/internal/collect/kubernetes"
@@ -36,6 +37,7 @@ import (
 	"github.com/orchard-suite/tally/internal/collect/subscriptions"
 	"github.com/orchard-suite/tally/internal/collect/vantage"
 	"github.com/orchard-suite/tally/internal/estate"
+	"github.com/orchard-suite/tally/internal/ledger"
 	"github.com/orchard-suite/tally/internal/server"
 	"github.com/orchard-suite/tally/internal/ship"
 )
@@ -241,6 +243,31 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if uses != nil {
 		collectors = append(collectors, uses)
 	}
+	var ledgerAnswers *ledger.Answers
+	var clouds []ledger.Source
+	details, err := azure.DetailsFromEnv(log, inst)
+	if err != nil {
+		return err
+	}
+	if details != nil {
+		clouds = append(clouds, details)
+	}
+	costCatalog := catalog.CostsFromEnv(log, inst)
+	costs, err := cost.FromEnv(ctx, log, inst, clouds, costCatalog)
+	if err != nil {
+		return err
+	}
+	if costs != nil {
+		collectors = append(collectors, costs)
+		ledgerAnswers = &ledger.Answers{Store: costs.Store()}
+		if costCatalog != nil {
+			ledgerAnswers.Catalog = costCatalog
+		}
+	}
+	costTokens, err := server.ParseCostTokens(os.Getenv("COST_TOKENS"))
+	if err != nil {
+		return err
+	}
 	var prom *promapi.Client
 	if base := os.Getenv("PROMETHEUS_URL"); base != "" {
 		if prom, err = azure.Prometheus(base); err != nil {
@@ -259,7 +286,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	srv, err := server.New(server.Config{Role: os.Getenv("REQUIRED_ROLE"), Prometheus: prom, Version: version, Agents: ag, DetailRole: os.Getenv("DETAIL_ROLE"), AdminRole: os.Getenv("ADMIN_ROLE"), Zone: zone}, sources, inst, relay, log)
+	srv, err := server.New(server.Config{Role: os.Getenv("REQUIRED_ROLE"), Prometheus: prom, Version: version, Agents: ag, DetailRole: os.Getenv("DETAIL_ROLE"), AdminRole: os.Getenv("ADMIN_ROLE"), Zone: zone, Ledger: ledgerAnswers, CostTokens: costTokens}, sources, inst, relay, log)
 	if err != nil {
 		return err
 	}
