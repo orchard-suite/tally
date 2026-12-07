@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.18.1](https://github.com/orchard-suite/tally/compare/v1.18.0...v1.18.1) (2026-12-07)
+
+### Bug Fixes
+
+* **tally:** ask window queries in parts when refused A Prometheus with a query cost limit refuses the kubernetes collector's window queries on a cluster that starts a pod for every CI job. A refused query is now asked again in parts, each a share of the pods by the last characters of their names, and the parts merge by max and sum, so p95 and peak keep the whole window per pod. The parts each query needed are kept for the next round. A size the running pods have and the last one the window saw are now separate queries. ([1115582](https://github.com/orchard-suite/tally/commit/1115582e19cb73a0f33b20a6dab68dde6c65cfbd))
+
 ## [1.18.0](https://github.com/orchard-suite/tally/compare/v1.17.0...v1.18.0) (2026-12-07)
 
 ### Features
