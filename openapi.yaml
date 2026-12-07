@@ -1101,12 +1101,24 @@ components:
           type: array
           description: Workloads that run now with a container that does not fit, the most urgent verdict first, then the most each change frees or adds.
           items: { $ref: "#/components/schemas/WorkloadFit" }
+        unsized:
+          type: array
+          description: Workloads the last round could not size, because the Prometheus refused a window question even for one workload's pods alone. They are left out of the verdicts; the rest are sized without them.
+          items: { $ref: "#/components/schemas/Unsized" }
         machines:
           type: array
           items: { $ref: "#/components/schemas/Recommendation" }
         advisor:
           type: array
           items: { $ref: "#/components/schemas/Recommendation" }
+    Unsized:
+      type: object
+      required: [namespace, workload, kind, reason]
+      properties:
+        namespace: { type: string }
+        workload: { type: string, description: "The start of its pods' names: its name, unless Kubernetes cut it." }
+        kind: { type: string }
+        reason: { type: string, description: Which window questions the Prometheus refused for it. }
     Capacity:
       type: object
       required: [cpu, memory]

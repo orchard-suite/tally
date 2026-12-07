@@ -270,8 +270,13 @@ or judged. Tests that
   time (`promapi.TooLarge`) is asked in parts (`kubernetes.Ask`): by
   workloads, then by the end of one workload's pod names. Parts merge
   only by max and sum; a question about now stays in
-  `kubernetes.Queries`. The runners collector reads every pod question in
-  six-hour slices instead.
+  `kubernetes.Queries`. A part refused at the depth cap skips its
+  workloads (`Ask`'s skipped parts): they are left unsized
+  (`Workload.Unsized`, sizes kept, no use or verdict), the round goes on,
+  and the plan keeps their root part. A last size (`kubernetes.Last`) is
+  asked only for workloads with no pod running now, newest slice first
+  (`Slices`, doubling), and only in the slice `Seen` found them in. The
+  runners collector reads every pod question in six-hour slices instead.
 - A new upstream that is paid or rate-limited counts every request through
   `Instruments.Upstream` with `ok`, `refused`, or `failed`.
 - Every shaping function is pure and tested on a fixture under `testdata/`.

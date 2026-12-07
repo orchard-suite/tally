@@ -287,11 +287,11 @@ func FromEnv(log *slog.Logger, inst *collect.Instruments) (*Collector, error) {
 	if cfg.Window == "" {
 		cfg.Window = "7d"
 	}
-	hours, err := WindowHours(cfg.Window)
+	hours, err := collect.WindowHours(cfg.Window)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("RUNNERS_WINDOW: %w", err)
 	}
-	cfg.Hours = hours
+	cfg.Hours = float64(hours)
 	price := os.Getenv("RUNNERS_NODE_PRICE")
 	if (cfg.Nodes == "") != (price == "") {
 		return nil, errors.New("RUNNERS_NODES and RUNNERS_NODE_PRICE go together: the pool's own nodes and what one costs an hour")
@@ -316,22 +316,6 @@ func FromEnv(log *slog.Logger, inst *collect.Instruments) (*Collector, error) {
 		}
 	}
 	return c, nil
-}
-
-// WindowHours reads a window such as 7d or 36h.
-func WindowHours(w string) (float64, error) {
-	if n, ok := strings.CutSuffix(w, "d"); ok {
-		d, err := strconv.Atoi(n)
-		if err != nil || d <= 0 {
-			return 0, fmt.Errorf("RUNNERS_WINDOW %q: want days, such as 7d, or hours, such as 36h", w)
-		}
-		return float64(d * 24), nil
-	}
-	d, err := time.ParseDuration(w)
-	if err != nil || d < time.Hour || d%time.Hour != 0 {
-		return 0, fmt.Errorf("RUNNERS_WINDOW %q: want days, such as 7d, or hours, such as 36h", w)
-	}
-	return d.Hours(), nil
 }
 
 func promDuration(d time.Duration) string { return strconv.Itoa(int(d.Seconds())) + "s" }

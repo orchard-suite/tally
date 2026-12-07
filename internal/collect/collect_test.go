@@ -132,3 +132,16 @@ func TestIntervalGauge(t *testing.T) {
 		t.Errorf("tally.collector.interval = %v, want azure 21600 and power 60", got)
 	}
 }
+
+func TestWindowHours(t *testing.T) {
+	for in, want := range map[string]int{"7d": 168, "36h": 36, "1d": 24} {
+		if got, err := WindowHours(in); err != nil || got != want {
+			t.Errorf("%s = %v, %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"", "0d", "90m", "week"} {
+		if _, err := WindowHours(bad); err == nil {
+			t.Errorf("%q should be refused", bad)
+		}
+	}
+}

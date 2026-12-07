@@ -283,6 +283,10 @@ button { font: inherit; color: inherit; }
 .srv-r.v-under .srv-what::before { background: var(--warn); }
 .d-over { background: var(--over); }
 .d-managed { background: transparent; box-shadow: inset 0 0 0 2px var(--mute); }
+.d-unsized { background: transparent; box-shadow: inset 0 0 0 2px var(--warn); }
+.us-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 4px 20px; padding: 9px 0; border-top: 1px solid var(--rule); }
+.us-name { font-weight: 550; overflow-wrap: anywhere; }
+.us-why { color: var(--mute); }
 
 .wl { border-top: 1px solid var(--rule); }
 .wl > summary { list-style: none; cursor: pointer; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 20px; align-items: center; padding: 11px 0 11px 22px; position: relative; }

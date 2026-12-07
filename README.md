@@ -11,7 +11,7 @@ turns on from configuration, so it fits any organization.
 
 | Collector | Turns on with | Reads | Exports |
 | --- | --- | --- | --- |
-| `kubernetes` | `PROMETHEUS_URL` | Per workload that runs now and container, from the Kubernetes recording rules (kube-prometheus-stack's, or Managed Prometheus's defaults): CPU and memory requested and limited, used at p95 and at peak over `K8S_WINDOW` (7d) in its busiest pod, out-of-memory kills, and CPU throttling | `tally.k8s.cpu.request_cores`, `tally.k8s.cpu.p95_cores`, `tally.k8s.cpu.limit_cores`, `tally.k8s.memory.request_bytes`, `tally.k8s.memory.p95_bytes`, `tally.k8s.memory.peak_bytes`, `tally.k8s.memory.limit_bytes` by `namespace`, `workload`, `container`; `tally.k8s.recommendation` (1, with `kind` risk, under, unset, or over, and `resource`) |
+| `kubernetes` | `PROMETHEUS_URL` | Per workload that runs now and container, from the Kubernetes recording rules (kube-prometheus-stack's, or Managed Prometheus's defaults): CPU and memory requested and limited, used at p95 and at peak over `K8S_WINDOW` (7d) in its busiest pod, out-of-memory kills, and CPU throttling | `tally.k8s.cpu.request_cores`, `tally.k8s.cpu.p95_cores`, `tally.k8s.cpu.limit_cores`, `tally.k8s.memory.request_bytes`, `tally.k8s.memory.p95_bytes`, `tally.k8s.memory.peak_bytes`, `tally.k8s.memory.limit_bytes` by `namespace`, `workload`, `container`; `tally.k8s.recommendation` (1, with `kind` risk, under, unset, or over, and `resource`); `tally.k8s.unsized` (1 by `namespace`, `workload`, for a workload the Prometheus refused to read) |
 | `power` | `PROMETHEUS_URL` with `POWER_PROMETHEUS_QUERY` (a query whose series carry a `host` label, in watts, such as `ipmi_dcmi_power_consumption_watts{job="ipmi"}` from a host's own IPMI meter), or `HASS_URL`, `HASS_TOKEN`, `HASS_POWER_ENTITIES` (`entity_id=host,...`), or both | Each host's watts from its meter in Prometheus or its Home Assistant sensor (W or kW), priced at `ELECTRICITY_PRICE_PER_KWH` | `tally.power.watts`, `tally.power.cost_per_hour` by `host` |
 | `azure` | `AZURE_COST=on` and the Azure identity's environment (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_FEDERATED_TOKEN_FILE`), with `AZURE_SUBSCRIPTIONS` to narrow it | Cost Management, by resource group and service, for the last 30 days (the run rate the board leads with), this month so far, and last month, for every subscription the identity can see. Workload identity only; no client secret. | `tally.cloud.cost` by `provider`, `account`, `group`, `service`, `currency`, `period` (trailing, current, or previous) |
 | `machines` | `PROMETHEUS_URL` with `MACHINES=on`, and `MACHINES_SKIP` (`host,...`) to leave out physical hosts and people's own machines | Each server's memory total, its memory used at p95 and at peak, and its CPU used at p95 over `MACHINES_WINDOW` (7d), from the device vitals (`device_*{role="server"}`), with the core count node-exporter gives where it runs; for a Kubernetes node, what its pods ask for and what it holds back | `tally.machines.recommendation` (1, with `kind` over or under) by `host`, `resource` |
@@ -604,8 +604,26 @@ round, and each pod sits whole in one part, so its p95 and peak still
 cover the whole window, and the parts' answers fold together by the same
 max and sum that fold a workload's pods. Tally keeps each query's parts
 for the next round, logs `query asked in parts` when they grow and `query
-part refused` for each refusal, and counts each as `refused` in
-`tally.upstream.requests`.
+part refused` for each refusal, with the workloads the part holds, and
+counts each as `refused` in `tally.upstream.requests`.
+
+A workload refused even in its smallest part is left unsized, and the rest
+are sized without it: tally logs `workload not sized` with its name and
+the question, stops asking its other parts, and tries it whole again next
+round. An unsized workload keeps its requests and limits, gets no use and
+no verdict, is listed under `unsized` in the rightsizing answer and "Not
+sized" on the board, and exports `tally.k8s.unsized` (1, by `namespace`
+and `workload`) in place of its use gauges.
+
+A workload with a pod running now takes its requests and limits from
+those pods. One with none, such as a CronJob or a runner set between
+runs, takes its last size from the newest stretch of the window its pods
+were seen in: tally asks which of them ran in the last hour, then the two
+before, then four, doubling back to the window's start, and asks the sizes
+only of those it finds, in the stretch it found them. A size comes from
+the pod template, so the newest pods hold the size the workload has now,
+and a workload whose pods come and go fast is found in the first hour,
+where its pods are few.
 
 The list holds more than workloads:
 
@@ -687,7 +705,7 @@ page's telemetry goes through `POST /api/telemetry` as the Faro app
 | `ANNALS_URL`, `ANNALS_TOKEN` | off | The change record an explanation reads, with a reader token |
 | `COST_BUDGET_FIELD` | `budget_month_cents` | The catalog field that holds an entity's monthly budget, in cents, read beside a forecast |
 | `COST_TOKENS` | empty | `name=<sha256 hex of its token>,...`: who may read the cost ledger on the API port and its MCP tools |
-| `K8S_WINDOW`, `K8S_HEADROOM`, `K8S_INTERVAL` | `7d`, `0.3`, `15m` | The window workloads' use is read over; the headroom above use a size keeps (servers too); how often the workloads are read |
+| `K8S_WINDOW`, `K8S_HEADROOM`, `K8S_INTERVAL` | `7d`, `0.3`, `15m` | The window workloads' use is read over, in whole days or hours; the headroom above use a size keeps (servers too); how often the workloads are read |
 | `K8S_MANAGED` | `kube-system,aks-*` | Namespace patterns the platform sizes, comma-separated: judged, but kept apart and out of the totals |
 | `MACHINES`, `MACHINES_SKIP`, `MACHINES_WINDOW` | off, empty, `7d` | `on` right-sizes servers from Prometheus; the hosts to leave out; the window their use is over |
 | `ADVISOR` | off | `on` reads Azure Advisor's VM right-sizing with the Azure identity |

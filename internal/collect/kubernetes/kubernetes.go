@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,8 +39,17 @@ type Workload struct {
 	Pods int `json:"pods"`
 	// Managed says the platform, not a person, sets its sizes: a static
 	// pod, or a namespace K8S_MANAGED names.
-	Managed    bool        `json:"managed,omitempty"`
+	Managed bool `json:"managed,omitempty"`
+	// Unsized says why the round could not size it, when it could not:
+	// its containers then carry their sizes but no use and no verdict.
+	Unsized    string      `json:"unsized,omitempty"`
 	Containers []Container `json:"containers"`
+}
+
+// Unsized is a workload a round could not size, and why.
+type Unsized struct {
+	Member
+	Reason string `json:"reason"`
 }
 
 // Container is one container of a workload's pods.
@@ -288,23 +298,14 @@ func Queries(window string) map[string]string {
 // pod's use and its owner stay together.
 //
 // Use is each pod's own over the window, and a workload takes its busiest
-// pod's, so a size is one pod's. A last size (*_last) is the largest last
-// size the workload's pods had, for a workload with none running, such as
-// a CronJob between runs.
+// pod's, so a size is one pod's. A workload with no pod running now takes
+// its last size from Last.
 func Parted(window string, s *Scope, p Part) map[string]string {
 	pod := p.On(s, "pod")
 	owners := fmt.Sprintf(`max_over_time(%s[%s])`, series(owner, pod...), window)
 	// use applies fn, such as max_over_time(, to each pod's series.
 	use := func(fn, metric string) string {
 		return fmt.Sprintf(`max by (`+keys+`) (%s%s[%s])`+join+`%s)`, fn, series(metric, pod...), window, owners)
-	}
-	last := func(kind, resource string) string {
-		r := `resource="` + resource + `"`
-		return fmt.Sprintf(`max by (`+keys+`) ((last_over_time(%[1]s[%[4]s]) or (last_over_time(%[2]s[%[4]s]) and on (namespace, pod, container) last_over_time(%[3]s[%[4]s])))`+join+`%[5]s)`,
-			series("kube_pod_container_resource_"+kind, append([]string{r}, pod...)...),
-			series("kube_pod_init_container_resource_"+kind, append([]string{r}, pod...)...),
-			series("kube_pod_init_container_info", append([]string{`restart_policy="Always"`}, pod...)...),
-			window, owners)
 	}
 	// sum drops an init container that runs to completion before the
 	// others; a sidecar stays. Use needs no such filter: the shaping drops
@@ -315,18 +316,72 @@ func Parted(window string, s *Scope, p Part) map[string]string {
 	cpu := `node_namespace_pod_container:container_cpu_usage_seconds_total:sum_irate`
 	memory := `node_namespace_pod_container:container_memory_working_set_bytes`
 	return map[string]string{
-		"cpu_p95":             use("quantile_over_time(0.95, ", cpu),
-		"cpu_peak":            use("max_over_time(", cpu),
-		"memory_p95":          use("quantile_over_time(0.95, ", memory),
-		"memory_peak":         use("max_over_time(", memory),
+		"cpu_p95":       use("quantile_over_time(0.95, ", cpu),
+		"cpu_peak":      use("max_over_time(", cpu),
+		"memory_p95":    use("quantile_over_time(0.95, ", memory),
+		"memory_peak":   use("max_over_time(", memory),
+		"memory_kills":  sum(fmt.Sprintf(`increase(%[1]s[%[3]s]) and on (namespace, pod, container) (max_over_time(%[2]s[%[3]s]) == 1)`, series("kube_pod_container_status_restarts_total", pod...), series("kube_pod_container_status_last_terminated_reason", append([]string{`reason="OOMKilled"`}, pod...)...), window)),
+		"cpu_periods":   sum(fmt.Sprintf(`increase(%s[%s])`, series("container_cpu_cfs_periods_total", append([]string{`container!=""`}, pod...)...), window)),
+		"cpu_throttled": sum(fmt.Sprintf(`increase(%s[%s])`, series("container_cpu_cfs_throttled_periods_total", append([]string{`container!=""`}, pod...)...), window)),
+		"job_owners":    fmt.Sprintf(`group by (namespace, job_name, owner_name) (max_over_time(%s[%s]))`, series("kube_job_owner", append([]string{`owner_kind="CronJob"`}, p.On(s, "job_name")...)...), window),
+	}
+}
+
+// A Slice is a stretch of the window: Span hours that end Ago hours
+// before now.
+type Slice struct{ Ago, Span int }
+
+// Range is the slice as a range selector's tail: [2h] offset 1h.
+func (sl Slice) Range() string {
+	r := fmt.Sprintf("[%dh]", sl.Span)
+	if sl.Ago > 0 {
+		r += fmt.Sprintf(" offset %dh", sl.Ago)
+	}
+	return r
+}
+
+// Slices cut a window of hours into slices, newest first, each twice the
+// one before: 1h, 2h, 4h, and so on, the last cut to the window's end. A
+// workload whose pods come and go fast is found in the first short slice,
+// where its pods are few; a slice that reaches far back is asked only for
+// the workloads that ran seldom, whose pods are few over any stretch.
+func Slices(hours int) []Slice {
+	var out []Slice
+	for ago, span := 0, 1; ago < hours; ago, span = ago+span, span*2 {
+		out = append(out, Slice{Ago: ago, Span: min(span, hours-ago)})
+	}
+	return out
+}
+
+// Seen is the question for which of a scope's workloads had a pod in a
+// slice of the window, in one part of them.
+func Seen(sl Slice, s *Scope, p Part) string {
+	return fmt.Sprintf(`group by (namespace, workload, workload_type) (max_over_time(%s%s))`, series(owner, p.On(s, "pod")...), sl.Range())
+}
+
+// Last are the questions for the last size a workload with no pod running
+// now had: what its pods asked for (requests) and may use (limits), in a
+// slice of the window, in one part of a scope. A size comes from the pod
+// template, so the newest slice a workload's pods were seen in (Seen)
+// holds the size it has now; a workload takes the largest of its pods'
+// there.
+func Last(sl Slice, s *Scope, p Part) map[string]string {
+	pod := p.On(s, "pod")
+	rng := sl.Range()
+	owners := fmt.Sprintf(`max_over_time(%s%s)`, series(owner, pod...), rng)
+	last := func(kind, resource string) string {
+		r := `resource="` + resource + `"`
+		return fmt.Sprintf(`max by (`+keys+`) ((last_over_time(%[1]s%[4]s) or (last_over_time(%[2]s%[4]s) and on (namespace, pod, container) last_over_time(%[3]s%[4]s)))`+join+`%[5]s)`,
+			series("kube_pod_container_resource_"+kind, append([]string{r}, pod...)...),
+			series("kube_pod_init_container_resource_"+kind, append([]string{r}, pod...)...),
+			series("kube_pod_init_container_info", append([]string{`restart_policy="Always"`}, pod...)...),
+			rng, owners)
+	}
+	return map[string]string{
 		"cpu_request_last":    last("requests", "cpu"),
 		"memory_request_last": last("requests", "memory"),
 		"cpu_limit_last":      last("limits", "cpu"),
 		"memory_limit_last":   last("limits", "memory"),
-		"memory_kills":        sum(fmt.Sprintf(`increase(%[1]s[%[3]s]) and on (namespace, pod, container) (max_over_time(%[2]s[%[3]s]) == 1)`, series("kube_pod_container_status_restarts_total", pod...), series("kube_pod_container_status_last_terminated_reason", append([]string{`reason="OOMKilled"`}, pod...)...), window)),
-		"cpu_periods":         sum(fmt.Sprintf(`increase(%s[%s])`, series("container_cpu_cfs_periods_total", append([]string{`container!=""`}, pod...)...), window)),
-		"cpu_throttled":       sum(fmt.Sprintf(`increase(%s[%s])`, series("container_cpu_cfs_throttled_periods_total", append([]string{`container!=""`}, pod...)...), window)),
-		"job_owners":          fmt.Sprintf(`group by (namespace, job_name, owner_name) (max_over_time(%s[%s]))`, series("kube_job_owner", append([]string{`owner_kind="CronJob"`}, p.On(s, "job_name")...)...), window),
 	}
 }
 
@@ -390,7 +445,10 @@ func owned(kind, name string, cron map[string]string, namespace string) (string,
 // Shape joins the answers into the workloads that run now and judges each
 // container. A runner set is kept while it ran in the window: its runners
 // come and go. managed are the namespace patterns the platform sizes.
-func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string) ([]Workload, Capacity) {
+// An unsized workload keeps its sizes but no use and no verdict, since a
+// window question it lacks would judge it on part of its pods; one the
+// answers name nowhere is listed with no containers.
+func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string, unsized []Unsized) ([]Workload, Capacity) {
 	cron := map[string]string{}
 	for _, s := range answers["job_owners"] {
 		cron[s.Labels["namespace"]+"/"+s.Labels["job_name"]] = s.Labels["owner_name"]
@@ -473,6 +531,16 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string) ([]
 			}
 		}
 	}
+	listed := make([]bool, len(unsized))
+	reason := func(k key) string {
+		for i, u := range unsized {
+			if u.Holds(k.ns, k.name) {
+				listed[i] = true
+				return u.Reason
+			}
+		}
+		return ""
+	}
 	out := make([]Workload, 0, len(byKey))
 	for k, cs := range byKey {
 		n := pods[k]
@@ -480,7 +548,7 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string) ([]
 		if !live {
 			continue
 		}
-		w := Workload{Namespace: k.ns, Workload: k.name, Kind: k.kind, Pods: n, Managed: k.kind == StaticPod || matches(managed, k.ns)}
+		w := Workload{Namespace: k.ns, Workload: k.name, Kind: k.kind, Pods: n, Managed: k.kind == StaticPod || matches(managed, k.ns), Unsized: reason(k)}
 		for name, c := range cs {
 			for i := range c {
 				if !c[i].nowRequest {
@@ -489,6 +557,13 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string) ([]
 				if !c[i].nowLimit {
 					c[i].Limit = c[i].lastLimit
 				}
+			}
+			if w.Unsized != "" {
+				if c[0].Request > 0 || c[0].Limit > 0 || c[1].Request > 0 || c[1].Limit > 0 {
+					size := func(m Measure) Measure { return Measure{Request: m.Request, Limit: m.Limit} }
+					w.Containers = append(w.Containers, Container{Name: name, CPU: size(c[0].Measure), Memory: size(c[1].Measure)})
+				}
+				continue
 			}
 			if c[0].P95 == 0 && c[0].Peak == 0 && c[0].Request == 0 && c[1].Peak == 0 && c[1].Request == 0 {
 				continue
@@ -503,6 +578,11 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string) ([]
 		}
 		sort.Slice(w.Containers, func(i, j int) bool { return w.Containers[i].Name < w.Containers[j].Name })
 		out = append(out, w)
+	}
+	for i, u := range unsized {
+		if !listed[i] {
+			out = append(out, Workload{Namespace: u.Namespace, Workload: u.Workload, Kind: u.Kind, Managed: u.Kind == StaticPod || matches(managed, u.Namespace), Unsized: u.Reason, Containers: []Container{}})
+		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Namespace != out[j].Namespace {
@@ -540,6 +620,7 @@ const DefaultManaged = "kube-system,aks-*"
 type Collector struct {
 	prom     *promapi.Client
 	window   string
+	hours    int
 	interval time.Duration
 	rule     Rule
 	managed  []string
@@ -568,6 +649,10 @@ func FromEnv(log *slog.Logger, inst *collect.Instruments) (*Collector, error) {
 	if window == "" {
 		window = "7d"
 	}
+	hours, err := collect.WindowHours(window)
+	if err != nil {
+		return nil, fmt.Errorf("K8S_WINDOW: %w", err)
+	}
 	list := os.Getenv("K8S_MANAGED")
 	if list == "" {
 		list = DefaultManaged
@@ -588,6 +673,7 @@ func FromEnv(log *slog.Logger, inst *collect.Instruments) (*Collector, error) {
 	c := &Collector{
 		prom:     prom,
 		window:   window,
+		hours:    hours,
 		interval: collect.Interval(os.Getenv("K8S_INTERVAL"), 15*time.Minute),
 		rule:     rule,
 		managed:  managed,
@@ -611,7 +697,11 @@ func (c *Collector) Run(ctx context.Context, done func(ok bool)) error {
 
 // Round reads every query once and keeps the result. The questions about
 // now name the workloads that run now; the window questions read only
-// their pods (ScopeOf), each in the parts the last round needed for it.
+// their pods (ScopeOf), each in the parts the last round needed for it. A
+// workload with no pod running now takes its last size from the newest
+// slice of the window its pods were seen in. A workload the Prometheus
+// refuses even in the smallest part is left unsized, and the rest are
+// sized without it.
 func (c *Collector) round(ctx context.Context) error {
 	answers := map[string][]promapi.Sample{}
 	for name, expr := range Queries(c.window) {
@@ -626,65 +716,139 @@ func (c *Collector) round(ctx context.Context) error {
 	if c.plans == nil {
 		c.plans = map[string][]Part{}
 	}
-	ask := func(name string, scope *Scope, expr func(Part) string) error {
+	// refused are the workloads a question was refused for in its
+	// smallest part, with the questions, in the order they were refused.
+	var refused []Member
+	why := map[Member][]string{}
+	ask := func(name string, scope *Scope, expr func(Part) string) ([]promapi.Sample, error) {
 		plan := c.plans[name]
 		if plan == nil {
 			plan = []Part{Whole}
 		}
-		samples, plan, err := Ask(ctx, scope, func(ctx context.Context, p Part) ([]promapi.Sample, error) {
+		samples, plan, skipped, err := Ask(ctx, scope, func(ctx context.Context, p Part) ([]promapi.Sample, error) {
 			samples, err := c.prom.Query(ctx, expr(p))
 			switch {
 			case err == nil:
 				c.inst.Upstream(ctx, "prometheus", collect.OK)
 			case promapi.TooLarge(err):
 				c.inst.Upstream(ctx, "prometheus", collect.Refused)
-				c.log.InfoContext(ctx, "query part refused", "query", name, "part", p.String(), "error", err.Error())
+				attrs := []any{"query", name, "part", p.String(), "error", err.Error()}
+				if scope != nil {
+					attrs = append(attrs, workloadsAttr(scope.Members(p))...)
+				}
+				c.log.InfoContext(ctx, "query part refused", attrs...)
 			default:
 				c.inst.Upstream(ctx, "prometheus", collect.Failed)
 			}
 			return samples, err
 		}, plan)
 		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		base, _, _ := strings.Cut(name, Sliced)
+		for _, p := range skipped {
+			for _, m := range scope.Members(p) {
+				c.log.WarnContext(ctx, "workload not sized", "workload", m.String(), "kind", m.Kind, "query", name, "part", p.String(),
+					"reason", "the Prometheus refused the query even for this workload's pods alone, split as far as a part may split")
+				if why[m] == nil {
+					refused = append(refused, m)
+				}
+				if !slices.Contains(why[m], base) {
+					why[m] = append(why[m], base)
+				}
+			}
 		}
 		if len(plan) != len(c.plans[name]) && len(plan) > 1 {
 			c.log.InfoContext(ctx, "query asked in parts", "query", name, "parts", len(plan))
 		}
 		c.plans[name] = plan
-		answers[name] = samples
-		return nil
+		return samples, nil
 	}
-	if err := ask("runner_sets", nil, func(p Part) string { return RunnerSets(c.window, p) }); err != nil {
+	var err error
+	if answers["runner_sets"], err = ask("runner_sets", nil, func(p Part) string { return RunnerSets(c.window, p) }); err != nil {
 		return err
 	}
 	scope := ScopeOf(answers)
 	c.log.InfoContext(ctx, "window scope", "workloads", scope.Len())
 	if scope.Len() > 0 {
 		for name := range Parted(c.window, scope, Whole) {
-			if err := ask(name, scope, func(p Part) string { return Parted(c.window, scope, p)[name] }); err != nil {
+			if answers[name], err = ask(name, scope, func(p Part) string { return Parted(c.window, scope, p)[name] }); err != nil {
 				return err
 			}
 		}
+		// The running pods have every size of a workload that runs now.
+		_, idle := scope.Divide(answers["pods"])
+		for i, sl := range Slices(c.hours) {
+			idle = idle.Without(refused)
+			if idle.Len() == 0 {
+				break
+			}
+			at := Sliced + strconv.Itoa(i)
+			seen, err := ask("seen"+at, idle, func(p Part) string { return Seen(sl, idle, p) })
+			if err != nil {
+				return err
+			}
+			var found *Scope
+			found, idle = idle.Divide(seen)
+			found = found.Without(refused)
+			if found.Len() == 0 {
+				continue
+			}
+			for name := range Last(sl, found, Whole) {
+				samples, err := ask(name+at, found, func(p Part) string { return Last(sl, found, p)[name] })
+				if err != nil {
+					return err
+				}
+				answers[name] = append(answers[name], samples...)
+			}
+		}
 	}
-	workloads, room := Shape(answers, c.rule, c.managed)
+	unsized := make([]Unsized, len(refused))
+	for i, m := range refused {
+		unsized[i] = Unsized{Member: m, Reason: "the Prometheus refused " + strings.Join(why[m], ", ") + " even for its pods alone"}
+	}
+	workloads, room := Shape(answers, c.rule, c.managed, unsized)
 	if len(workloads) == 0 {
 		return fmt.Errorf("no workload has requests or use; the Prometheus lacks the Kubernetes recording rules (%s)", owner)
 	}
 	snap := &Snapshot{At: time.Now().UTC(), Window: c.window, Workloads: workloads, Allocatable: room}
 	c.latest.Store(snap)
-	c.log.InfoContext(ctx, "workloads measured", "workloads", len(snap.Workloads), "window", c.window)
+	c.log.InfoContext(ctx, "workloads measured", "workloads", len(snap.Workloads), "unsized", len(unsized), "window", c.window)
 	return nil
+}
+
+// Sliced is the separator between a question's name and its slice of the
+// window in a plan's name: memory_request_last/0 is the newest slice.
+const Sliced = "/"
+
+// shownMembers is how many workloads a log line names before it counts
+// the rest.
+const shownMembers = 8
+
+// workloadsAttr names the workloads of a part in a log line: all of them
+// when few, else the first few and how many.
+func workloadsAttr(ms []Member) []any {
+	names := make([]string, 0, min(len(ms), shownMembers))
+	for _, m := range ms[:min(len(ms), shownMembers)] {
+		names = append(names, m.String())
+	}
+	return []any{"workloads", names, "workload_count", len(ms)}
 }
 
 // Ask asks a question in each part of plan, and asks a part Prometheus
 // refuses as too large or cannot answer in time again in its Split, until
 // it cannot split. A part with none of the scope's workloads is not
-// asked. It returns every part's samples, which Shape merges, and the
-// parts that answered, the plan for the next round. A plan only grows: a
+// asked. It returns every part's samples, which Shape merges, the parts
+// that answered or were skipped, the plan for the next round, and the
+// parts skipped.
+//
+// A part refused when it can split no further skips its workloads: the
+// rest of their pods' parts are not asked, and the plan keeps the part
+// their pods' split started from, so the next round tries them whole
+// again and asks at most one branch down. A skip fails the question only
+// with no scope to name its workloads by. A plan only grows otherwise: a
 // cluster that churns less asks a few more small queries than it needs.
-func Ask(ctx context.Context, scope *Scope, ask func(context.Context, Part) ([]promapi.Sample, error), plan []Part) ([]promapi.Sample, []Part, error) {
-	var out []promapi.Sample
-	var done []Part
+func Ask(ctx context.Context, scope *Scope, ask func(context.Context, Part) ([]promapi.Sample, error), plan []Part) (samples []promapi.Sample, done, skipped []Part, err error) {
 	todo := append([]Part(nil), plan...)
 	for len(todo) > 0 {
 		p := todo[0]
@@ -693,38 +857,50 @@ func Ask(ctx context.Context, scope *Scope, ask func(context.Context, Part) ([]p
 			done = append(done, p)
 			continue
 		}
-		samples, err := ask(ctx, p)
+		got, err := ask(ctx, p)
 		if err != nil {
-			if promapi.TooLarge(err) && ctx.Err() == nil {
+			refused := promapi.TooLarge(err) && ctx.Err() == nil
+			if refused {
 				if parts := p.Split(scope); parts != nil {
 					todo = append(parts, todo...)
 					continue
 				}
 			}
-			return nil, nil, fmt.Errorf("part %s: %w", p, err)
+			if refused && scope != nil {
+				root := Part{Level: p.Level, Index: p.Index}
+				within := func(q Part) bool { return q.Level == root.Level && q.Index == root.Index }
+				todo = slices.DeleteFunc(todo, within)
+				done = append(slices.DeleteFunc(done, within), root)
+				skipped = append(skipped, root)
+				continue
+			}
+			return nil, nil, nil, fmt.Errorf("part %s: %w", p, err)
 		}
-		out = append(out, samples...)
+		samples = append(samples, got...)
 		done = append(done, p)
 	}
-	return out, done, nil
+	return samples, done, skipped, nil
 }
 
 // register exports the last round as gauges, read at each export, by
 // namespace, workload, and container.
 func (c *Collector) register() error {
 	m := collect.Meter()
+	// A use gauge reads the window; an unsized workload has no reading of
+	// it, so it exports none.
 	type gauge struct {
 		name, unit, desc string
+		use              bool
 		read             func(Container) float64
 	}
 	gauges := []gauge{
-		{"tally.k8s.cpu.request_cores", "{core}", "CPU one of the workload's pods requests for the container, in cores.", func(c Container) float64 { return c.CPU.Request }},
-		{"tally.k8s.cpu.p95_cores", "{core}", "CPU the container used at the 95th percentile over the window, in its busiest pod, in cores.", func(c Container) float64 { return c.CPU.P95 }},
-		{"tally.k8s.cpu.limit_cores", "{core}", "CPU limit on the container, in cores.", func(c Container) float64 { return c.CPU.Limit }},
-		{"tally.k8s.memory.request_bytes", "By", "Memory one of the workload's pods requests for the container.", func(c Container) float64 { return c.Memory.Request }},
-		{"tally.k8s.memory.p95_bytes", "By", "Memory the container held at the 95th percentile over the window, in its busiest pod.", func(c Container) float64 { return c.Memory.P95 }},
-		{"tally.k8s.memory.peak_bytes", "By", "The most memory the container held over the window, in its busiest pod.", func(c Container) float64 { return c.Memory.Peak }},
-		{"tally.k8s.memory.limit_bytes", "By", "Memory limit on the container.", func(c Container) float64 { return c.Memory.Limit }},
+		{"tally.k8s.cpu.request_cores", "{core}", "CPU one of the workload's pods requests for the container, in cores.", false, func(c Container) float64 { return c.CPU.Request }},
+		{"tally.k8s.cpu.p95_cores", "{core}", "CPU the container used at the 95th percentile over the window, in its busiest pod, in cores.", true, func(c Container) float64 { return c.CPU.P95 }},
+		{"tally.k8s.cpu.limit_cores", "{core}", "CPU limit on the container, in cores.", false, func(c Container) float64 { return c.CPU.Limit }},
+		{"tally.k8s.memory.request_bytes", "By", "Memory one of the workload's pods requests for the container.", false, func(c Container) float64 { return c.Memory.Request }},
+		{"tally.k8s.memory.p95_bytes", "By", "Memory the container held at the 95th percentile over the window, in its busiest pod.", true, func(c Container) float64 { return c.Memory.P95 }},
+		{"tally.k8s.memory.peak_bytes", "By", "The most memory the container held over the window, in its busiest pod.", true, func(c Container) float64 { return c.Memory.Peak }},
+		{"tally.k8s.memory.limit_bytes", "By", "Memory limit on the container.", false, func(c Container) float64 { return c.Memory.Limit }},
 	}
 	instruments := make([]metric.Float64ObservableGauge, len(gauges))
 	observables := make([]metric.Observable, 0, len(gauges)+1)
@@ -740,16 +916,26 @@ func (c *Collector) register() error {
 	if err != nil {
 		return err
 	}
-	observables = append(observables, rec)
+	unsized, err := m.Int64ObservableGauge("tally.k8s.unsized", metric.WithDescription("1 for a workload the last round could not size: the Prometheus refused a window query even for its pods alone. Its sizes are still exported; its use and verdicts are not."))
+	if err != nil {
+		return err
+	}
+	observables = append(observables, rec, unsized)
 	_, err = m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		snap := c.latest.Load()
 		if snap == nil {
 			return nil
 		}
 		for _, w := range snap.Workloads {
+			if w.Unsized != "" {
+				o.ObserveInt64(unsized, 1, metric.WithAttributes(attribute.String("namespace", w.Namespace), attribute.String("workload", w.Workload)))
+			}
 			for _, ct := range w.Containers {
 				who := []attribute.KeyValue{attribute.String("namespace", w.Namespace), attribute.String("workload", w.Workload), attribute.String("container", ct.Name)}
 				for i, g := range gauges {
+					if g.use && w.Unsized != "" {
+						continue
+					}
 					o.ObserveFloat64(instruments[i], g.read(ct), metric.WithAttributes(who...))
 				}
 				if w.Managed {

@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"os"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -247,4 +249,21 @@ func Interval(value string, fallback time.Duration) time.Duration {
 		return d
 	}
 	return fallback
+}
+
+// WindowHours reads a window a collector looks back over, such as 7d or
+// 36h: whole days or whole hours, so a query can slice it by the hour.
+func WindowHours(w string) (int, error) {
+	if n, ok := strings.CutSuffix(w, "d"); ok {
+		d, err := strconv.Atoi(n)
+		if err != nil || d <= 0 {
+			return 0, fmt.Errorf("window %q: want days, such as 7d, or hours, such as 36h", w)
+		}
+		return d * 24, nil
+	}
+	d, err := time.ParseDuration(w)
+	if err != nil || d < time.Hour || d%time.Hour != 0 {
+		return 0, fmt.Errorf("window %q: want days, such as 7d, or hours, such as 36h", w)
+	}
+	return int(d.Hours()), nil
 }

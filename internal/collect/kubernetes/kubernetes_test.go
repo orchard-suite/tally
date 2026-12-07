@@ -128,7 +128,7 @@ func TestTroubleIsARisk(t *testing.T) {
 }
 
 func TestShapeKeepsTheWorkloadsThatRunNow(t *testing.T) {
-	got, room := Shape(answers(t), DefaultRule, []string{"kube-system"})
+	got, room := Shape(answers(t), DefaultRule, []string{"kube-system"}, nil)
 	if room.CPU != 16 || room.Memory != 64*1024*mi {
 		t.Errorf("allocatable %+v", room)
 	}
@@ -197,9 +197,16 @@ func TestQueriesTakeTheBusiestPodOfEachWorkload(t *testing.T) {
 	if !strings.Contains(q["memory_kills"], `max_over_time(namespace_workload_pod:kube_pod_owner:relabel[7d])`) {
 		t.Errorf("memory_kills joins the window's owners: %s", q["memory_kills"])
 	}
-	// The last size the window saw is its own question, apart from now's.
-	if !strings.Contains(q["memory_request_last"], `last_over_time(kube_pod_container_resource_requests{resource="memory"}[7d])`) {
-		t.Errorf("memory_request_last: %s", q["memory_request_last"])
+	// The last size is its own question, apart from now's and the window's,
+	// asked over a slice of the window.
+	last := Last(Slice{Ago: 3, Span: 4}, nil, Whole)
+	if !strings.Contains(last["memory_request_last"], `last_over_time(kube_pod_container_resource_requests{resource="memory"}[4h] offset 3h)`) {
+		t.Errorf("memory_request_last: %s", last["memory_request_last"])
+	}
+	for name := range last {
+		if _, ok := q[name]; ok {
+			t.Errorf("%s is asked over the whole window", name)
+		}
 	}
 	now := Queries("7d")
 	if want := `max by (namespace, workload, workload_type, container) (` + Resources("requests", "", "memory") + ` * on (namespace, pod) group_left (workload, workload_type) namespace_workload_pod:kube_pod_owner:relabel)`; now["memory_request"] != want {
@@ -333,7 +340,7 @@ func TestAskSplitsARefusedPartAndKeepsThePlan(t *testing.T) {
 		}
 		return []promapi.Sample{{Labels: map[string]string{"part": p.String()}, Value: 1}}, nil
 	}
-	samples, plan, err := Ask(context.Background(), nil, ask, []Part{Whole})
+	samples, plan, _, err := Ask(context.Background(), nil, ask, []Part{Whole})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,17 +348,18 @@ func TestAskSplitsARefusedPartAndKeepsThePlan(t *testing.T) {
 		t.Fatalf("plan %d, samples %d, refused %d", len(plan), len(samples), refused)
 	}
 	asked, refused = 0, 0
-	if _, again, err := Ask(context.Background(), nil, ask, plan); err != nil || refused != 0 || asked != len(plan) || len(again) != len(plan) {
+	if _, again, _, err := Ask(context.Background(), nil, ask, plan); err != nil || refused != 0 || asked != len(plan) || len(again) != len(plan) {
 		t.Fatalf("the kept plan: asked %d, refused %d, err %v", asked, refused, err)
 	}
-	// Any other failure fails the round, and so does a part too deep to split.
-	if _, _, err := Ask(context.Background(), nil, func(context.Context, Part) ([]promapi.Sample, error) {
+	// Any other failure fails the round, and so does a part too deep to
+	// split with no scope to name its workloads by.
+	if _, _, _, err := Ask(context.Background(), nil, func(context.Context, Part) ([]promapi.Sample, error) {
 		return nil, &promapi.Error{Status: 429, Message: "Too many requests"}
 	}, []Part{Whole}); err == nil {
 		t.Error("a rate limit is no reason to split")
 	}
 	asked = 0
-	if _, _, err := Ask(context.Background(), nil, func(context.Context, Part) ([]promapi.Sample, error) {
+	if _, _, _, err := Ask(context.Background(), nil, func(context.Context, Part) ([]promapi.Sample, error) {
 		asked++
 		return nil, costRefusal()
 	}, []Part{Whole}); err == nil || !promapi.TooLarge(err) || asked > 1+Fanout*MaxDepth {
@@ -378,7 +386,7 @@ func TestShapeMergesTheParts(t *testing.T) {
 		"cpu_request_last": {w("web", "shop", "deployment", "app", 1), w("web", "shop", "deployment", "app", 0.25), w("ci", "repo-a-runner-b4k7q", "EphemeralRunner", "runner", 2), w("ci", "repo-a-runner-x9z2m", "EphemeralRunner", "runner", 3)},
 		"cpu_limit_last":   {w("web", "shop", "deployment", "app", 2)},
 	}
-	got, _ := Shape(answers, DefaultRule, nil)
+	got, _ := Shape(answers, DefaultRule, nil, nil)
 	by := map[string]Container{}
 	for _, wl := range got {
 		by[wl.Workload] = wl.Containers[0]
@@ -543,7 +551,7 @@ func TestAskSplitsATimeout(t *testing.T) {
 	}
 	scope := ScopeOf(map[string][]promapi.Sample{"pods": pods})
 	var asked int
-	_, plan, err := Ask(context.Background(), scope, func(_ context.Context, p Part) ([]promapi.Sample, error) {
+	_, plan, _, err := Ask(context.Background(), scope, func(_ context.Context, p Part) ([]promapi.Sample, error) {
 		asked++
 		if p.Depth() == 0 {
 			return nil, &promapi.Error{Path: "/api/v1/query", Status: 504, Text: "504 Gateway Timeout", Message: `{"status":"error","errorType":"Gateway Timeout","error":"Failed to fetch response in time."}`}
@@ -561,5 +569,218 @@ func TestAskSplitsATimeout(t *testing.T) {
 	}
 	if len(plan) != Fanout || asked != 1+nonEmpty {
 		t.Errorf("plan %d parts, asked %d, %d hold a workload", len(plan), asked, nonEmpty)
+	}
+}
+
+// One workload the store refuses at every part size is skipped and named,
+// and every other workload is still asked and answers.
+func TestAskSkipsAWorkloadRefusedAtEveryPartSize(t *testing.T) {
+	var pods []promapi.Sample
+	for i := 0; i < 6; i++ {
+		pods = append(pods, sample("namespace", "web", "workload", fmt.Sprintf("app%d", i), "workload_type", "deployment"))
+	}
+	pods = append(pods, sample("namespace", "ci", "workload", "churn", "workload_type", "deployment"))
+	scope := ScopeOf(map[string][]promapi.Sample{"pods": pods})
+	heavy := Member{Namespace: "ci", Workload: "churn", Kind: "deployment"}
+	ask := func(_ context.Context, p Part) ([]promapi.Sample, error) {
+		for _, m := range scope.Members(p) {
+			if m == heavy {
+				return nil, costRefusal()
+			}
+		}
+		var out []promapi.Sample
+		for _, m := range scope.Members(p) {
+			out = append(out, sample("namespace", m.Namespace, "workload", m.Workload, "workload_type", "deployment"))
+		}
+		return out, nil
+	}
+	var asked int
+	counted := func(ctx context.Context, p Part) ([]promapi.Sample, error) {
+		asked++
+		return ask(ctx, p)
+	}
+	samples, plan, skipped, err := Ask(context.Background(), scope, counted, []Part{Whole})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skipped) != 1 || len(scope.Members(skipped[0])) != 1 || scope.Members(skipped[0])[0] != heavy {
+		t.Fatalf("skipped %v", skipped)
+	}
+	// Its pods split one branch down to MaxDepth, then the rest of its
+	// parts are not asked, and the plan keeps the part its pods' split
+	// started from.
+	if skipped[0].tailDepth() != 0 || skipped[0].Level == 0 {
+		t.Errorf("the plan keeps %s, want the workload's own part", skipped[0])
+	}
+	if heavyAsked := asked - countNonEmpty(scope, plan) + 1; heavyAsked > 1+Fanout*MaxDepth {
+		t.Errorf("asked %d parts of the refused workload", heavyAsked)
+	}
+	got := map[string]bool{}
+	for _, s := range samples {
+		got[s.Labels["workload"]] = true
+	}
+	if len(got) != 6 || got["churn"] {
+		t.Errorf("answered %v, want the six others", got)
+	}
+	// The next round asks the others once each and the refused workload
+	// down one branch again.
+	asked = 0
+	_, again, skippedAgain, err := Ask(context.Background(), scope, counted, plan)
+	if err != nil || len(skippedAgain) != 1 || len(again) != len(plan) {
+		t.Fatalf("next round: plan %d of %d, skipped %v, err %v", len(again), len(plan), skippedAgain, err)
+	}
+	if others := countNonEmpty(scope, plan) - 1; asked > others+1+Fanout*MaxDepth {
+		t.Errorf("next round asked %d parts", asked)
+	}
+}
+
+func countNonEmpty(s *Scope, plan []Part) int {
+	n := 0
+	for _, p := range plan {
+		if !p.Empty(s) {
+			n++
+		}
+	}
+	return n
+}
+
+// An unsized workload keeps its sizes but no use and no verdict, so a
+// window question it lacks never judges it on part of its pods; one the
+// answers name nowhere is still listed.
+func TestShapeKeepsAnUnsizedWorkloadUnjudged(t *testing.T) {
+	w := func(ns, wl, kind, ct string, v float64) promapi.Sample {
+		return promapi.Sample{Labels: map[string]string{"namespace": ns, "workload": wl, "workload_type": kind, "container": ct}, Value: v}
+	}
+	answers := map[string][]promapi.Sample{
+		"pods": {
+			{Labels: map[string]string{"namespace": "web", "workload": "shop", "workload_type": "deployment"}, Value: 2},
+			{Labels: map[string]string{"namespace": "ci", "workload": "churn", "workload_type": "deployment"}, Value: 1},
+		},
+		"cpu_request":    {w("web", "shop", "deployment", "app", 4), w("ci", "churn", "deployment", "job", 4)},
+		"memory_request": {w("ci", "churn", "deployment", "job", 64*mi)},
+		"cpu_p95":        {w("web", "shop", "deployment", "app", 0.1), w("ci", "churn", "deployment", "job", 0.1)},
+		"memory_peak":    {w("ci", "churn", "deployment", "job", 900*mi)},
+	}
+	unsized := []Unsized{
+		{Member: Member{Namespace: "ci", Workload: "churn", Kind: "deployment"}, Reason: "refused"},
+		{Member: Member{Namespace: "arc", Workload: "repo-a-runner", Kind: RunnerSet}, Reason: "refused"},
+	}
+	got, _ := Shape(answers, DefaultRule, nil, unsized)
+	by := map[string]Workload{}
+	for _, wl := range got {
+		by[wl.Workload] = wl
+	}
+	if shop := by["shop"]; shop.Unsized != "" || shop.Containers[0].CPU.Verdict != Over {
+		t.Errorf("the others are still sized: %+v", shop)
+	}
+	churn := by["churn"]
+	if churn.Unsized != "refused" || churn.Pods != 1 || len(churn.Containers) != 1 {
+		t.Fatalf("churn: %+v", churn)
+	}
+	if c := churn.Containers[0]; c.CPU.Request != 4 || c.Memory.Request != 64*mi || c.CPU.P95 != 0 || c.Memory.Peak != 0 || c.CPU.Verdict != "" || c.Memory.Verdict != "" || c.Memory.Recommended != 0 {
+		t.Errorf("an unsized workload keeps its sizes and nothing judged: %+v", c)
+	}
+	if cpu, _ := churn.Requests(); cpu != 4 {
+		t.Errorf("its requests still count toward the cluster: %v", cpu)
+	}
+	if r := by["repo-a-runner"]; r.Unsized != "refused" || r.Kind != RunnerSet || r.Containers == nil {
+		t.Errorf("a workload no answer names is still listed: %+v", r)
+	}
+}
+
+// A scope divides by the workloads a sample names, their owners folded
+// in, and loses the members a round refused; a member keeps its part.
+func TestScopeDividesByWhatAnswered(t *testing.T) {
+	scope := ScopeOf(map[string][]promapi.Sample{
+		"pods": {
+			sample("namespace", "web", "workload", "shop", "workload_type", "deployment"),
+			sample("namespace", "web2", "workload", "shop", "workload_type", "deployment"),
+			sample("namespace", "web", "workload", "cart", "workload_type", "deployment"),
+		},
+		"cronjobs":    {sample("namespace", "batch", "cronjob", "nightly")},
+		"runner_sets": {sample("namespace", "arc", "workload", "repo-a-runner-b4k7q", "workload_type", "EphemeralRunner")},
+	})
+	in, out := scope.Divide([]promapi.Sample{
+		sample("namespace", "web", "workload", "shop"),
+		sample("namespace", "batch", "workload", "nightly-29900000", "workload_type", "job"),
+		sample("namespace", "arc", "workload", "repo-a-runner-x9z2m", "workload_type", "EphemeralRunner"),
+	})
+	names := func(s *Scope) []string {
+		var out []string
+		for _, m := range s.Members(Whole) {
+			out = append(out, m.String()+":"+m.Kind)
+		}
+		return out
+	}
+	if got := strings.Join(names(in), " "); got != "batch/nightly:CronJob arc/repo-a-runner:RunnerSet web/shop:deployment" {
+		t.Errorf("in: %s", got)
+	}
+	if got := strings.Join(names(out), " "); got != "web/cart:deployment web2/shop:deployment" {
+		t.Errorf("out: %s", got)
+	}
+	if got := strings.Join(names(out.Without([]Member{{Namespace: "web", Workload: "cart"}})), " "); got != "web2/shop:deployment" {
+		t.Errorf("without: %s", got)
+	}
+	// Each member stays in the same part of a side as of the whole.
+	for _, p := range Whole.Split(scope) {
+		for _, m := range in.Members(p) {
+			found := false
+			for _, w := range scope.Members(p) {
+				found = found || w == m
+			}
+			if !found {
+				t.Errorf("%s moved parts", m)
+			}
+		}
+	}
+}
+
+// The last sizes are read newest first, in slices that double, cut to the
+// window; Seen reads only owners.
+func TestSlicesDoubleBackToTheWindow(t *testing.T) {
+	got := Slices(168)
+	want := []Slice{{0, 1}, {1, 2}, {3, 4}, {7, 8}, {15, 16}, {31, 32}, {63, 64}, {127, 41}}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("slices %v, want %v", got, want)
+	}
+	if s := Slices(1); len(s) != 1 || s[0] != (Slice{0, 1}) {
+		t.Errorf("one hour: %v", s)
+	}
+	if r := (Slice{0, 1}).Range(); r != "[1h]" {
+		t.Errorf("newest range %q", r)
+	}
+	scope := ScopeOf(map[string][]promapi.Sample{"cronjobs": {sample("namespace", "batch", "cronjob", "nightly")}})
+	if q := Seen(Slice{1, 2}, scope, Whole); q != `group by (namespace, workload, workload_type) (max_over_time(namespace_workload_pod:kube_pod_owner:relabel{namespace="batch", pod=~"nightly.*"}[2h] offset 1h))` {
+		t.Errorf("seen: %s", q)
+	}
+	// Every selector of a last size takes the scope and the slice.
+	for name, expr := range Last(Slice{1, 2}, scope, Whole) {
+		sel := regexp.MustCompile(`([a-zA-Z_:]+)(\{[^}]*\})?\[2h\] offset 1h`)
+		uses := sel.FindAllStringSubmatch(expr, -1)
+		if len(uses) != 4 {
+			t.Errorf("%s reads %d slices: %s", name, len(uses), expr)
+		}
+		for _, u := range uses {
+			if !strings.Contains(u[2], `pod=~"nightly.*"`) {
+				t.Errorf("%s: %s lacks the scope", name, u[0])
+			}
+		}
+	}
+}
+
+// A refused part's log line names its workloads: all when few, the first
+// few and the count when many.
+func TestALogLineNamesTheWorkloads(t *testing.T) {
+	ms := make([]Member, 12)
+	for i := range ms {
+		ms[i] = Member{Namespace: "web", Workload: fmt.Sprintf("app%02d", i)}
+	}
+	attrs := workloadsAttr(ms[:1])
+	if names := attrs[1].([]string); len(names) != 1 || names[0] != "web/app00" || attrs[3] != 1 {
+		t.Errorf("one: %v", attrs)
+	}
+	attrs = workloadsAttr(ms)
+	if names := attrs[1].([]string); len(names) != shownMembers || attrs[3] != 12 {
+		t.Errorf("many: %v", attrs)
 	}
 }

@@ -280,3 +280,23 @@ func TestBuildListsEverySourcesSizing(t *testing.T) {
 		t.Fatalf("advice %+v", r)
 	}
 }
+
+// A workload the round could not size is listed with why, and never as a
+// verdict; its requests still count toward the cluster.
+func TestUnsizedWorkloadsAreListedApart(t *testing.T) {
+	snap := &kubernetes.Snapshot{Allocatable: kubernetes.Capacity{CPU: 10, Memory: 1 << 34}, Workloads: []kubernetes.Workload{
+		{Namespace: "ci", Workload: "churn", Kind: "deployment", Pods: 2, Unsized: "refused", Containers: one(kubernetes.Measure{Request: 1}, kubernetes.Measure{})},
+		{Namespace: "web", Workload: "shop", Kind: "deployment", Pods: 1, Containers: one(kubernetes.Measure{Request: 1, Recommended: 0.1, Verdict: kubernetes.Over}, kubernetes.Measure{})},
+	}}
+	fits, cl := Workloads(snap, 0)
+	if len(fits) != 1 || fits[0].Workload != "shop" {
+		t.Errorf("fits %+v", fits)
+	}
+	if cl.Requested.CPU != 3 {
+		t.Errorf("requested %v, want the unsized workload's too", cl.Requested.CPU)
+	}
+	u := Unsized(snap)
+	if len(u) != 1 || u[0].Workload != "churn" || u[0].Namespace != "ci" || u[0].Reason != "refused" {
+		t.Errorf("unsized %+v", u)
+	}
+}

@@ -839,6 +839,7 @@
       var managed = workloads.filter(function (w) { return w.managed; });
       if (managed.length) groups.push([{ key: "managed", title: "Sized by the platform", note: "Static pods and the namespaces the platform owns. Their sizes come from the cluster's own configuration." }, managed]);
       groups.forEach(function (gv) { s.appendChild(group(gv[0], gv[1], money)); });
+      if ((rs.unsized || []).length) s.appendChild(unsizedGroup(rs.unsized));
     }
 
     var machines = rs.machines || [];
@@ -926,6 +927,28 @@
       });
     }
     }
+
+  // Workloads the round could not size: named, with why, and no verdict.
+  function unsizedGroup(list) {
+    var g = el("details", "vgroup g-unsized");
+    var sm = el("summary");
+    var t = el("span", "vg-title");
+    t.appendChild(el("i", "dot d-unsized"));
+    t.appendChild(document.createTextNode("Not sized"));
+    t.appendChild(el("span", "vg-count", String(list.length)));
+    sm.appendChild(t);
+    g.appendChild(sm);
+    g.appendChild(el("p", "note", "The Prometheus refused a question about their use even for one workload's pods alone, so they have no verdict. Every other workload is sized without them."));
+    var body = el("div", "vg-body");
+    list.forEach(function (u) {
+      var row = el("div", "us-row");
+      row.appendChild(el("span", "us-name", u.namespace + "/" + u.workload));
+      row.appendChild(el("span", "us-why", u.reason));
+      body.appendChild(row);
+    });
+    g.appendChild(body);
+    return g;
+  }
 
   function group(v, list, money) {
     var g = el("details", "vgroup g-" + v.key);

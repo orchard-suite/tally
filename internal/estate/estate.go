@@ -170,9 +170,11 @@ type Rightsizing struct {
 	Cluster *Cluster `json:"cluster,omitempty"`
 	// Workloads are the workloads with a container that does not fit, the
 	// most urgent verdict first, then the most each change frees or adds.
-	Workloads []WorkloadFit    `json:"workloads"`
-	Machines  []Recommendation `json:"machines"`
-	Advisor   []Recommendation `json:"advisor"`
+	Workloads []WorkloadFit `json:"workloads"`
+	// Unsized are the workloads the last round could not size, and why.
+	Unsized  []kubernetes.Unsized `json:"unsized,omitempty"`
+	Machines []Recommendation     `json:"machines"`
+	Advisor  []Recommendation     `json:"advisor"`
 }
 
 // Cluster is the cluster's room and what the workloads' changes do to it,
@@ -377,6 +379,18 @@ func Workloads(snap *kubernetes.Snapshot, perMonth float64) ([]WorkloadFit, *Clu
 	return out, cl
 }
 
+// Unsized lists the workloads the round could not size, by namespace and
+// name.
+func Unsized(snap *kubernetes.Snapshot) []kubernetes.Unsized {
+	var out []kubernetes.Unsized
+	for _, w := range snap.Workloads {
+		if w.Unsized != "" {
+			out = append(out, kubernetes.Unsized{Member: kubernetes.Member{Namespace: w.Namespace, Workload: w.Workload, Kind: w.Kind}, Reason: w.Unsized})
+		}
+	}
+	return out
+}
+
 // MachineSizing lists every machine resource whose size does not fit its
 // use, the furthest first.
 func MachineSizing(snap *machines.Snapshot) []Recommendation {
@@ -532,6 +546,7 @@ func Build(s Sources, now time.Time) Costs {
 			c.Namespaces = Allocate(snap.Workloads, clusterMonth)
 			c.Rightsizing.Window = snap.Window
 			c.Rightsizing.Workloads, c.Rightsizing.Cluster = Workloads(snap, clusterMonth)
+			c.Rightsizing.Unsized = Unsized(snap)
 		}
 	}
 

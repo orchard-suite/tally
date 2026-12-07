@@ -177,19 +177,6 @@ func TestQueriesAskOnlyWhatThePoolNeeds(t *testing.T) {
 	}
 }
 
-func TestWindowHours(t *testing.T) {
-	for in, want := range map[string]float64{"7d": 168, "36h": 36, "1d": 24} {
-		if got, err := WindowHours(in); err != nil || got != want {
-			t.Errorf("%s = %v, %v", in, got, err)
-		}
-	}
-	for _, bad := range []string{"", "0d", "90m", "week"} {
-		if _, err := WindowHours(bad); err == nil {
-			t.Errorf("%q should be refused", bad)
-		}
-	}
-}
-
 func TestProjectPath(t *testing.T) {
 	raw, err := os.ReadFile("testdata/gitlab-project.json")
 	if err != nil {

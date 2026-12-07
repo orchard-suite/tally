@@ -25,10 +25,12 @@ type Scope struct {
 	entries []entry
 }
 
-// entry is one start of a name and the namespaces its workloads run in.
-// No entry's prefix starts another's, so a pod's name has at most one.
+// entry is one start of a name, the namespaces its workloads run in, and
+// the kind of owner it was read from. No entry's prefix starts another's,
+// so a pod's name has at most one.
 type entry struct {
 	prefix     string
+	kind       string
 	namespaces []string
 	hash       uint32
 }
@@ -43,7 +45,8 @@ const baseLimit = 58
 // nothing; a CronJob and a runner set count between runs.
 func ScopeOf(answers map[string][]promapi.Sample) *Scope {
 	byPrefix := map[string]map[string]bool{}
-	add := func(namespace, name string) {
+	kinds := map[string]string{}
+	add := func(namespace, kind, name string) {
 		if namespace == "" || name == "" {
 			return
 		}
@@ -52,6 +55,7 @@ func ScopeOf(answers map[string][]promapi.Sample) *Scope {
 		}
 		if byPrefix[name] == nil {
 			byPrefix[name] = map[string]bool{}
+			kinds[name] = kind
 		}
 		byPrefix[name][namespace] = true
 	}
@@ -61,13 +65,13 @@ func ScopeOf(answers map[string][]promapi.Sample) *Scope {
 			if kind == "job" {
 				continue
 			}
-			if _, wl, ok := owned(kind, s.Labels["workload"], nil, s.Labels["namespace"]); ok {
-				add(s.Labels["namespace"], wl)
+			if k, wl, ok := owned(kind, s.Labels["workload"], nil, s.Labels["namespace"]); ok {
+				add(s.Labels["namespace"], k, wl)
 			}
 		}
 	}
 	for _, s := range answers["cronjobs"] {
-		add(s.Labels["namespace"], s.Labels["cronjob"])
+		add(s.Labels["namespace"], CronJob, s.Labels["cronjob"])
 	}
 	prefixes := make([]string, 0, len(byPrefix))
 	for p := range byPrefix {
@@ -86,7 +90,7 @@ func ScopeOf(answers map[string][]promapi.Sample) *Scope {
 		}
 		h := fnv.New32a()
 		h.Write([]byte(p))
-		sc.entries = append(sc.entries, entry{prefix: p, hash: h.Sum32()})
+		sc.entries = append(sc.entries, entry{prefix: p, kind: kinds[p], hash: h.Sum32()})
 	}
 	for i := range sc.entries {
 		for ns := range byPrefix[sc.entries[i].prefix] {
@@ -99,6 +103,91 @@ func ScopeOf(answers map[string][]promapi.Sample) *Scope {
 
 // Len is how many name starts the scope holds.
 func (s *Scope) Len() int { return len(s.entries) }
+
+// A Member is one workload of a scope in one namespace: the start of its
+// pods' names, which is its name unless Kubernetes cut it.
+type Member struct {
+	Namespace string `json:"namespace"`
+	Workload  string `json:"workload"`
+	Kind      string `json:"kind"`
+}
+
+// String names the member in a log line.
+func (m Member) String() string { return m.Namespace + "/" + m.Workload }
+
+// Holds says the member is the owner a person sizes of a workload by its
+// namespace and name, such as a runner set of its runner or a CronJob of
+// its Job.
+func (m Member) Holds(namespace, workload string) bool {
+	return m.Namespace == namespace && strings.HasPrefix(workload, m.Workload)
+}
+
+// Members are the workloads in a part's share, in order.
+func (s *Scope) Members(p Part) []Member {
+	var out []Member
+	for _, e := range s.share(p) {
+		for _, ns := range e.namespaces {
+			out = append(out, Member{Namespace: ns, Workload: e.prefix, Kind: e.kind})
+		}
+	}
+	return out
+}
+
+// Divide cuts the scope in two: the members a sample names by its
+// namespace and workload labels (a pod's owner, such as a ReplicaSet's
+// Deployment, a Job, or a runner), and the rest.
+func (s *Scope) Divide(samples []promapi.Sample) (in, out *Scope) {
+	named := map[string][]string{}
+	for _, x := range samples {
+		ns := x.Labels["namespace"]
+		named[ns] = append(named[ns], x.Labels["workload"])
+	}
+	return s.cut(func(m Member) bool {
+		for _, wl := range named[m.Namespace] {
+			if m.Holds(m.Namespace, wl) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// Without is the scope less the members drop names.
+func (s *Scope) Without(drop []Member) *Scope {
+	_, rest := s.cut(func(m Member) bool {
+		for _, d := range drop {
+			if d.Namespace == m.Namespace && d.Workload == m.Workload {
+				return true
+			}
+		}
+		return false
+	})
+	return rest
+}
+
+// cut splits the scope by its members. An entry keeps its hash, so a
+// member stays in the same part of either side as of the whole.
+func (s *Scope) cut(in func(Member) bool) (yes, no *Scope) {
+	yes, no = &Scope{}, &Scope{}
+	for _, e := range s.entries {
+		a, b := e, e
+		a.namespaces, b.namespaces = nil, nil
+		for _, ns := range e.namespaces {
+			if in(Member{Namespace: ns, Workload: e.prefix, Kind: e.kind}) {
+				a.namespaces = append(a.namespaces, ns)
+			} else {
+				b.namespaces = append(b.namespaces, ns)
+			}
+		}
+		if len(a.namespaces) > 0 {
+			yes.entries = append(yes.entries, a)
+		}
+		if len(b.namespaces) > 0 {
+			no.entries = append(no.entries, b)
+		}
+	}
+	return yes, no
+}
 
 // share is the scope's entries in a part's share.
 func (s *Scope) share(p Part) []entry {
