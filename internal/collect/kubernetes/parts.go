@@ -1,20 +1,25 @@
 package kubernetes
 
 import (
+	"fmt"
 	"strings"
 )
 
-// A Part is a share of the pods (or jobs), picked by the last characters
-// of their names. A window query a Prometheus refuses as too large is
-// asked again in parts: each pod falls in exactly one part of a split, and
-// its series stay whole in it, so each pod's use over the window is the
-// same as in the whole, and the parts' answers merge by the same max and
-// sum that fold a workload's pods.
+// A Part is a share of the pods (or jobs) a window question reads. A
+// window query a Prometheus refuses as too large, or cannot answer in
+// time, is asked again in parts: each pod falls in exactly one part of a
+// split, and its series stay whole in it, so each pod's use over the
+// window is the same as in the whole, and the parts' answers merge by the
+// same max and sum that fold a workload's pods.
 //
-// A part is an alternation of patterns. The whole has none and matches
-// every name.
+// A part first splits a Scope by its workloads: Level and Index pick the
+// starts of names whose hash is Index modulo Fanout^Level, so a workload
+// stays in its part from round to round. A part with one workload left
+// splits by the last characters of its pods' names, an alternation of
+// patterns. The whole has neither.
 type Part struct {
-	patterns []pattern
+	Level, Index int
+	patterns     []pattern
 }
 
 // pattern is a name that ends in the classes of tail, in order; exact
@@ -24,11 +29,12 @@ type pattern struct {
 	exact bool
 }
 
-// Fanout is how many parts a refused part splits into, and MaxDepth how
-// many characters from the end a split may look at: Fanout^MaxDepth parts
-// at most.
+// Fanout is how many parts a refused part splits into, MaxLevel how many
+// times a scope's workloads may split, and MaxDepth how many characters
+// from the end a split of one workload's pods may look at.
 const (
 	Fanout   = 4
+	MaxLevel = 8
 	MaxDepth = 5
 )
 
@@ -52,11 +58,14 @@ var groups = func() []string {
 	return out
 }()
 
-// Whole is every name.
+// Whole is every name of the scope.
 var Whole = Part{}
 
-// Depth is how many characters from the end the part looks at.
-func (p Part) Depth() int {
+// Depth is how many times the part was split.
+func (p Part) Depth() int { return p.Level + p.tailDepth() }
+
+// tailDepth is how many characters from the end the part looks at.
+func (p Part) tailDepth() int {
 	d := 0
 	for _, q := range p.patterns {
 		d = max(d, len(q.tail))
@@ -64,15 +73,38 @@ func (p Part) Depth() int {
 	return d
 }
 
-// Split cuts the part into Fanout parts by one more character from the
-// end. A name no longer than what the part already looks at goes to the
-// first.
-func (p Part) Split() []Part {
+// Split cuts the part into Fanout parts: by the scope's workloads while
+// its share holds more than one, else by one more character from the end
+// of a name. It returns nil when the part cannot split further.
+func (p Part) Split(s *Scope) []Part {
+	if s != nil && len(p.patterns) == 0 && p.Level < MaxLevel && len(s.share(p)) > 1 {
+		n := 1
+		for i := 0; i < p.Level; i++ {
+			n *= Fanout
+		}
+		out := make([]Part, Fanout)
+		for i := range out {
+			out[i] = Part{Level: p.Level + 1, Index: p.Index + i*n}
+		}
+		return out
+	}
+	if p.tailDepth() >= MaxDepth {
+		return nil
+	}
+	return p.splitTail()
+}
+
+// splitTail cuts the part by one more character from the end. A name no
+// longer than what the part already looks at goes to the first.
+func (p Part) splitTail() []Part {
 	pats := p.patterns
 	if len(pats) == 0 {
 		pats = []pattern{{}}
 	}
 	out := make([]Part, Fanout)
+	for i := range out {
+		out[i].Level, out[i].Index = p.Level, p.Index
+	}
 	for i, g := range groups {
 		for _, q := range pats {
 			if q.exact {
@@ -104,19 +136,46 @@ func (p Part) Regexp() string {
 	return strings.Join(alts, "|")
 }
 
-// On is the label matcher that picks the part by label, or empty for the
-// whole.
-func (p Part) On(label string) string {
-	if len(p.patterns) == 0 {
-		return ""
+// On is the label matchers that pick the part of the scope's pods (or
+// Jobs) by label; a nil scope is every pod. None for the whole of every
+// pod.
+func (p Part) On(s *Scope, label string) []string {
+	var ms []string
+	if s != nil {
+		ms = s.matchers(p, label)
 	}
-	return label + `=~"` + p.Regexp() + `"`
+	if len(p.patterns) > 0 {
+		ms = append(ms, label+`=~"`+p.Regexp()+`"`)
+	}
+	return ms
 }
+
+// Empty says the part holds none of the scope's workloads, so it has
+// nothing to ask.
+func (p Part) Empty(s *Scope) bool { return s != nil && len(s.share(p)) == 0 }
 
 // String names the part in a log line.
 func (p Part) String() string {
-	if len(p.patterns) == 0 {
+	var b strings.Builder
+	if p.Level > 0 {
+		fmt.Fprintf(&b, "workloads %d of %d", p.Index+1, pow(Fanout, p.Level))
+	}
+	if len(p.patterns) > 0 {
+		if b.Len() > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString("pods " + p.Regexp())
+	}
+	if b.Len() == 0 {
 		return "whole"
 	}
-	return p.Regexp()
+	return b.String()
+}
+
+func pow(a, b int) int {
+	n := 1
+	for ; b > 0; b-- {
+		n *= a
+	}
+	return n
 }

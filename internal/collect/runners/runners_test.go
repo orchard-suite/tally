@@ -119,9 +119,16 @@ func TestPoolOnItsOwnNodes(t *testing.T) {
 }
 
 func TestPoolSharingTheCluster(t *testing.T) {
-	one := func(v float64) []promapi.Sample { return []promapi.Sample{{Labels: map[string]string{}, Value: v}} }
+	one := func(v ...float64) []promapi.Sample {
+		var out []promapi.Sample
+		for _, x := range v {
+			out = append(out, promapi.Sample{Labels: map[string]string{}, Value: x})
+		}
+		return out
+	}
+	// Each question's slices add up before the share is taken.
 	p, err := PoolFrom(Config{Namespace: "arc-runners"}, map[string][]promapi.Sample{
-		"ns_cpu": one(0.5), "all_cpu": one(10), "ns_memory": one(1), "all_memory": one(40),
+		"ns_cpu": one(0.2, 0.3), "all_cpu": one(4, 6), "ns_memory": one(1), "all_memory": one(40),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -144,12 +151,19 @@ func TestQueriesAskOnlyWhatThePoolNeeds(t *testing.T) {
 	if _, ok := own["node_hours"]; !ok {
 		t.Error("a pool on its own nodes reads its node hours")
 	}
-	if _, ok := own["ns_cpu"]; ok {
+	if _, ok := own["ns_cpu/0"]; ok {
 		t.Error("a pool on its own nodes needs no share of the cluster")
 	}
 	shared := Queries(Config{Namespace: "arc-runners", Forge: GitHub, Window: "36h", Hours: 36})
-	if _, ok := shared["all_memory"]; !ok {
-		t.Error("a shared pool reads the cluster's requests")
+	// The cluster's requests come in the same slices: no question reads a
+	// week of every pod.
+	if q := shared["all_memory/5"]; !strings.Contains(q, `[6h:300s] offset 30h) * 300`) {
+		t.Errorf("all_memory/5 = %s", q)
+	}
+	for name, q := range shared {
+		if strings.Contains(q, "[36h") {
+			t.Errorf("%s reads the whole window: %s", name, q)
+		}
 	}
 	// 36 hours is six slices of six hours, newest first, with no overlap.
 	if q := shared["cpu_seconds/0"]; !strings.Contains(q, `[6h:60s]) * 60`) {

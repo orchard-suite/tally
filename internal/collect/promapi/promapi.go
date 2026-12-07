@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -124,17 +125,32 @@ func (e *Error) Error() string {
 // query reads more than it allows: its cost, its samples, or its series.
 var tooLarge = regexp.MustCompile(`(?i)query cost|exceeds max limit|too many samples|maximum number of (series|chunks|samples)`)
 
-// TooLarge says Prometheus refused a query for how much it reads. The same
-// question over fewer series passes. A plain rate limit is no such
-// refusal: asking more queries would only make it worse.
+// timedOut is how a Prometheus, or a gateway before one, says a query ran
+// out of time.
+var timedOut = regexp.MustCompile(`(?i)timed? ?out|in time|deadline exceeded`)
+
+// TooLarge says Prometheus refused a query for how much it reads, or could
+// not read it in time: a gateway's timeout (504), or a query timeout of
+// its own, or the client's own timeout. The same question over fewer
+// series passes. A plain rate limit is no such refusal: asking more
+// queries would only make it worse. A caller whose own context ended
+// checks it first: that is no reason to ask again.
 func TooLarge(err error) bool {
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
 	var e *Error
 	if !errors.As(err, &e) {
 		return false
 	}
 	switch e.Status {
+	case http.StatusGatewayTimeout:
+		return true
+	case http.StatusServiceUnavailable:
+		return timedOut.MatchString(e.Message)
 	case http.StatusUnprocessableEntity, http.StatusTooManyRequests, http.StatusBadRequest:
-		return tooLarge.MatchString(e.Message)
+		return tooLarge.MatchString(e.Message) || timedOut.MatchString(e.Message)
 	}
 	return false
 }

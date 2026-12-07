@@ -280,37 +280,37 @@ func Queries(window string) map[string]string {
 	}
 }
 
-// Parted are the round's questions over the window, about every pod (or
-// Job) the window saw, in one part of them. Asked in the whole they are
-// the plain questions; a cluster that starts a pod for every CI job has
-// so many that a Prometheus with a query cost limit refuses them, and
-// they are asked in parts (Part). Every selector of a pod's series takes
-// the part, so a pod's use and its owner stay together.
+// Parted are the round's questions over the window, about the pods (or
+// Jobs) of a Scope the window saw, in one part of them. Asked in the whole
+// they are the plain questions over the scope; a Prometheus with a query
+// cost limit or a timeout may refuse a large scope, and they are asked in
+// parts (Part). Every selector of a pod's series takes the part, so a
+// pod's use and its owner stay together.
 //
 // Use is each pod's own over the window, and a workload takes its busiest
 // pod's, so a size is one pod's. A last size (*_last) is the largest last
 // size the workload's pods had, for a workload with none running, such as
 // a CronJob between runs.
-func Parted(window string, p Part) map[string]string {
-	pod := p.On("pod")
-	owners := fmt.Sprintf(`max_over_time(%s[%s])`, series(owner, pod), window)
+func Parted(window string, s *Scope, p Part) map[string]string {
+	pod := p.On(s, "pod")
+	owners := fmt.Sprintf(`max_over_time(%s[%s])`, series(owner, pod...), window)
 	// use applies fn, such as max_over_time(, to each pod's series.
 	use := func(fn, metric string) string {
-		return fmt.Sprintf(`max by (`+keys+`) (%s%s[%s])`+join+`%s)`, fn, series(metric, pod), window, owners)
+		return fmt.Sprintf(`max by (`+keys+`) (%s%s[%s])`+join+`%s)`, fn, series(metric, pod...), window, owners)
 	}
 	last := func(kind, resource string) string {
 		r := `resource="` + resource + `"`
 		return fmt.Sprintf(`max by (`+keys+`) ((last_over_time(%[1]s[%[4]s]) or (last_over_time(%[2]s[%[4]s]) and on (namespace, pod, container) last_over_time(%[3]s[%[4]s])))`+join+`%[5]s)`,
-			series("kube_pod_container_resource_"+kind, r, pod),
-			series("kube_pod_init_container_resource_"+kind, r, pod),
-			series("kube_pod_init_container_info", `restart_policy="Always"`, pod),
+			series("kube_pod_container_resource_"+kind, append([]string{r}, pod...)...),
+			series("kube_pod_init_container_resource_"+kind, append([]string{r}, pod...)...),
+			series("kube_pod_init_container_info", append([]string{`restart_policy="Always"`}, pod...)...),
 			window, owners)
 	}
 	// sum drops an init container that runs to completion before the
 	// others; a sidecar stays. Use needs no such filter: the shaping drops
 	// a container with no use or size of its own.
 	sum := func(metric string) string {
-		return fmt.Sprintf(`sum by (`+keys+`) (((%s) unless on (namespace, pod, container) %s)`+join+`%s)`, metric, series("kube_pod_init_container_info", `restart_policy!="Always"`, pod), owners)
+		return fmt.Sprintf(`sum by (`+keys+`) (((%s) unless on (namespace, pod, container) %s)`+join+`%s)`, metric, series("kube_pod_init_container_info", append([]string{`restart_policy!="Always"`}, pod...)...), owners)
 	}
 	cpu := `node_namespace_pod_container:container_cpu_usage_seconds_total:sum_irate`
 	memory := `node_namespace_pod_container:container_memory_working_set_bytes`
@@ -323,11 +323,20 @@ func Parted(window string, p Part) map[string]string {
 		"memory_request_last": last("requests", "memory"),
 		"cpu_limit_last":      last("limits", "cpu"),
 		"memory_limit_last":   last("limits", "memory"),
-		"memory_kills":        sum(fmt.Sprintf(`increase(%[1]s[%[3]s]) and on (namespace, pod, container) (max_over_time(%[2]s[%[3]s]) == 1)`, series("kube_pod_container_status_restarts_total", pod), series("kube_pod_container_status_last_terminated_reason", `reason="OOMKilled"`, pod), window)),
-		"cpu_periods":         sum(fmt.Sprintf(`increase(%s[%s])`, series("container_cpu_cfs_periods_total", `container!=""`, pod), window)),
-		"cpu_throttled":       sum(fmt.Sprintf(`increase(%s[%s])`, series("container_cpu_cfs_throttled_periods_total", `container!=""`, pod), window)),
-		"job_owners":          fmt.Sprintf(`group by (namespace, job_name, owner_name) (max_over_time(%s[%s]))`, series("kube_job_owner", `owner_kind="CronJob"`, p.On("job_name")), window),
+		"memory_kills":        sum(fmt.Sprintf(`increase(%[1]s[%[3]s]) and on (namespace, pod, container) (max_over_time(%[2]s[%[3]s]) == 1)`, series("kube_pod_container_status_restarts_total", pod...), series("kube_pod_container_status_last_terminated_reason", append([]string{`reason="OOMKilled"`}, pod...)...), window)),
+		"cpu_periods":         sum(fmt.Sprintf(`increase(%s[%s])`, series("container_cpu_cfs_periods_total", append([]string{`container!=""`}, pod...)...), window)),
+		"cpu_throttled":       sum(fmt.Sprintf(`increase(%s[%s])`, series("container_cpu_cfs_throttled_periods_total", append([]string{`container!=""`}, pod...)...), window)),
+		"job_owners":          fmt.Sprintf(`group by (namespace, job_name, owner_name) (max_over_time(%s[%s]))`, series("kube_job_owner", append([]string{`owner_kind="CronJob"`}, p.On(s, "job_name")...)...), window),
 	}
+}
+
+// RunnerSets is the round's question for the runner sets that ran in the
+// window, which a Scope keeps between their runs, in one part of every
+// pod. It reads only runners' owners, so a cluster without them answers
+// it from nothing.
+func RunnerSets(window string, p Part) string {
+	sel := append([]string{`workload_type=~"(?i)ephemeralrunner"`}, p.On(nil, "pod")...)
+	return fmt.Sprintf(`group by (namespace, workload, workload_type) (max_over_time(%s[%s]))`, series(owner, sel...), window)
 }
 
 // series is a metric's selector with the matchers that are not empty.
@@ -355,10 +364,17 @@ const (
 // and a suffix of its own.
 var runner = regexp.MustCompile(`^(.+-runner)-[a-z0-9]+$`)
 
+// BarePod is the kind of a pod no controller owns, such as a CI job's own
+// pod.
+const BarePod = "barepod"
+
 // owned names the owner a person sizes: a Job's CronJob, a runner's
-// runner set. A Job no CronJob owns has nothing to size, so ok is false.
+// runner set. A Job no CronJob owns and a pod no controller owns have
+// nothing to size, so ok is false.
 func owned(kind, name string, cron map[string]string, namespace string) (string, string, bool) {
 	switch strings.ToLower(kind) {
+	case BarePod:
+		return kind, name, false
 	case "job":
 		c, ok := cron[namespace+"/"+name]
 		return CronJob, c, ok
@@ -593,8 +609,9 @@ func (c *Collector) Run(ctx context.Context, done func(ok bool)) error {
 	return collect.Every(ctx, c.Name(), c.interval, c.log, done, c.round)
 }
 
-// Round reads every query once and keeps the result. A window query is
-// asked in the parts the last round needed for it.
+// Round reads every query once and keeps the result. The questions about
+// now name the workloads that run now; the window questions read only
+// their pods (ScopeOf), each in the parts the last round needed for it.
 func (c *Collector) round(ctx context.Context) error {
 	answers := map[string][]promapi.Sample{}
 	for name, expr := range Queries(c.window) {
@@ -609,18 +626,19 @@ func (c *Collector) round(ctx context.Context) error {
 	if c.plans == nil {
 		c.plans = map[string][]Part{}
 	}
-	for name := range Parted(c.window, Whole) {
+	ask := func(name string, scope *Scope, expr func(Part) string) error {
 		plan := c.plans[name]
 		if plan == nil {
 			plan = []Part{Whole}
 		}
-		samples, plan, err := Ask(ctx, func(ctx context.Context, p Part) ([]promapi.Sample, error) {
-			samples, err := c.prom.Query(ctx, Parted(c.window, p)[name])
+		samples, plan, err := Ask(ctx, scope, func(ctx context.Context, p Part) ([]promapi.Sample, error) {
+			samples, err := c.prom.Query(ctx, expr(p))
 			switch {
 			case err == nil:
 				c.inst.Upstream(ctx, "prometheus", collect.OK)
 			case promapi.TooLarge(err):
 				c.inst.Upstream(ctx, "prometheus", collect.Refused)
+				c.log.InfoContext(ctx, "query part refused", "query", name, "part", p.String(), "error", err.Error())
 			default:
 				c.inst.Upstream(ctx, "prometheus", collect.Failed)
 			}
@@ -630,10 +648,23 @@ func (c *Collector) round(ctx context.Context) error {
 			return fmt.Errorf("%s: %w", name, err)
 		}
 		if len(plan) != len(c.plans[name]) && len(plan) > 1 {
-			c.log.InfoContext(ctx, "query asked in parts", "query", name, "parts", len(plan), "depth", plan[len(plan)-1].Depth())
+			c.log.InfoContext(ctx, "query asked in parts", "query", name, "parts", len(plan))
 		}
 		c.plans[name] = plan
 		answers[name] = samples
+		return nil
+	}
+	if err := ask("runner_sets", nil, func(p Part) string { return RunnerSets(c.window, p) }); err != nil {
+		return err
+	}
+	scope := ScopeOf(answers)
+	c.log.InfoContext(ctx, "window scope", "workloads", scope.Len())
+	if scope.Len() > 0 {
+		for name := range Parted(c.window, scope, Whole) {
+			if err := ask(name, scope, func(p Part) string { return Parted(c.window, scope, p)[name] }); err != nil {
+				return err
+			}
+		}
 	}
 	workloads, room := Shape(answers, c.rule, c.managed)
 	if len(workloads) == 0 {
@@ -646,22 +677,29 @@ func (c *Collector) round(ctx context.Context) error {
 }
 
 // Ask asks a question in each part of plan, and asks a part Prometheus
-// refuses as too large again in its Split, down to MaxDepth. It returns
-// every part's samples, which Shape merges, and the parts that answered,
-// the plan for the next round. A plan only grows: a cluster that churns
-// less asks a few more small queries than it needs.
-func Ask(ctx context.Context, ask func(context.Context, Part) ([]promapi.Sample, error), plan []Part) ([]promapi.Sample, []Part, error) {
+// refuses as too large or cannot answer in time again in its Split, until
+// it cannot split. A part with none of the scope's workloads is not
+// asked. It returns every part's samples, which Shape merges, and the
+// parts that answered, the plan for the next round. A plan only grows: a
+// cluster that churns less asks a few more small queries than it needs.
+func Ask(ctx context.Context, scope *Scope, ask func(context.Context, Part) ([]promapi.Sample, error), plan []Part) ([]promapi.Sample, []Part, error) {
 	var out []promapi.Sample
 	var done []Part
 	todo := append([]Part(nil), plan...)
 	for len(todo) > 0 {
 		p := todo[0]
 		todo = todo[1:]
+		if p.Empty(scope) {
+			done = append(done, p)
+			continue
+		}
 		samples, err := ask(ctx, p)
 		if err != nil {
-			if promapi.TooLarge(err) && p.Depth() < MaxDepth {
-				todo = append(p.Split(), todo...)
-				continue
+			if promapi.TooLarge(err) && ctx.Err() == nil {
+				if parts := p.Split(scope); parts != nil {
+					todo = append(parts, todo...)
+					continue
+				}
 			}
 			return nil, nil, fmt.Errorf("part %s: %w", p, err)
 		}

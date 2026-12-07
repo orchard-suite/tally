@@ -22,7 +22,7 @@ turns on from configuration, so it fits any organization.
 | `gateway` | `GATEWAY_WORKSPACE`, the id of the Log Analytics workspace an AI gateway's token metrics land in, read with the Azure identity | What the gateway measured: every key's tokens and requests by day, product tier, and model, from its `llm-emit-token-metric` and `ai-request` metrics in `AppMetrics`, over this month and the `GATEWAY_MONTHS` (6) before it. A Claude model's prompt tokens leave out the cache and every other model's include it; both become input, cache reads, and cache writes as agent work counts them | `tally.gateway.tokens` (this month) by `model` and `kind`; `tally.gateway.requests` by `model`. A key is never a label |
 | `vantage` | `VANTAGE_URL` with `VANTAGE_TOKEN`, a hub token whose person sees every item the estate's agents work, and the `agents` collector on | A Vantage hub's change feed (`GET /api/v1/changes`) from where it left off: each claim a run made, with its run id, item, and agent; then each claimed item's scope (read again a day later, or when the item is scoped again) and the scope tree. Kept in the agent store | Feeds spend by item, program, and department below |
 | `subscriptions` | `USAGE_PROBE_ACCOUNTS` | The usage limits of every signed-in AI subscription account, through the provider's CLI, and the Claude build-account rotation. This is usage-probe, moved whole; see below. | `llm_quota_*` and `llm_rotation_*`, pushed under the service name `usage-probe` |
-| `runners` | `PROMETHEUS_URL` with `RUNNERS_NAMESPACE` (where the job pods run) and `RUNNERS_FORGE` (`github` for Actions Runner Controller, `gitlab` for GitLab's Kubernetes executor); `RUNNERS_NODES` (a pattern naming the pool's own nodes, such as `aks-ci-.*`) with `RUNNERS_NODE_PRICE` (one node an hour) when the pool has its own nodes; `GITLAB_URL` and `GITLAB_TOKEN` (`read_api`) to name GitLab projects | Over `RUNNERS_WINDOW` (7d): each repository's job pods, how long they ran and what CPU and memory they requested (sidecars included), the repository named from the runner set's listener gauges or the GitLab project; and the pool: its own nodes' hours, or its namespace's average share of the cluster's requests | Feeds the CI view below |
+| `runners` | `PROMETHEUS_URL` with `RUNNERS_NAMESPACE` (where the job pods run) and `RUNNERS_FORGE` (`github` for Actions Runner Controller, `gitlab` for GitLab's Kubernetes executor); `RUNNERS_NODES` (a pattern naming the pool's own nodes, such as `aks-ci-.*`) with `RUNNERS_NODE_PRICE` (one node an hour) when the pool has its own nodes; `GITLAB_URL` and `GITLAB_TOKEN` (`read_api`) to name GitLab projects | Over `RUNNERS_WINDOW` (7d): each repository's job pods, how long they ran and what CPU and memory they requested (sidecars included), the repository named from the runner set's listener gauges or the GitLab project; and the pool: its own nodes' hours, or its namespace's average share of the cluster's requests; every question that reads pods comes in six-hour slices of the window | Feeds the CI view below |
 | `cost` | `COST_DATABASE_URL` (a Postgres database of tally's own) and at least one cloud: `COST_AZURE=on` with the Azure identity's environment | Each account's cost as daily rows down to the meter, in FOCUS columns, kept for 13 months or more; see The cost ledger | `tally.cost.rows` by `mapped`, `tally.cost.events.waiting` |
 | `actions` | `GITHUB_BILLING` (`user:<name>,org:<name>,...`) with `GITHUB_BILLING_TOKEN`, a token that reads those accounts' billing | GitHub's billing usage for Actions, by day, repository, and SKU, this month and last, every `GITHUB_BILLING_INTERVAL` (2h): minutes, list price, and what is owed after included minutes | Feeds the CI view below |
 
@@ -586,16 +586,26 @@ none running, such as a CronJob between runs, takes the largest last size
 its pods had in the window; the two are separate queries, so they never
 mix.
 
-A cluster that starts a pod for every CI job can see tens of thousands
-of pods in a week. A Prometheus with a query cost limit, such as an Azure
-Monitor workspace, refuses a query over all of them. Tally then asks the
-refused query again in parts: four shares of the pods by the last
-character of their names, then by the one before it, down to five
-characters. Each pod sits whole in one part, so its p95 and peak still
+The window questions read only the pods of the workloads that run now:
+those of each workload with a running pod, each CronJob, and each runner
+set that ran in the window. Tally picks them by namespace and by the start
+of their names, which a pod takes from its owner, so a pod no controller
+owns, such as a CI job's own pod, and a one-off Job's pods are never read.
+A cluster that starts a pod for every CI job can see tens of thousands of
+them in a week, and a store that prices a query by the series it reads,
+such as an Azure Monitor workspace, prices only the workloads'.
+
+A query the Prometheus still refuses for its cost, or cannot answer in
+time (a gateway's 504 or a query timeout), is asked again in parts: four
+shares of the workloads, then four of each share, until one workload is
+left; then four shares of its pods by the last character of their names,
+down to five characters. A workload stays in its share from round to
+round, and each pod sits whole in one part, so its p95 and peak still
 cover the whole window, and the parts' answers fold together by the same
 max and sum that fold a workload's pods. Tally keeps each query's parts
-for the next round, logs `query asked in parts` when they grow, and
-counts each refusal as `refused` in `tally.upstream.requests`.
+for the next round, logs `query asked in parts` when they grow and `query
+part refused` for each refusal, and counts each as `refused` in
+`tally.upstream.requests`.
 
 The list holds more than workloads:
 

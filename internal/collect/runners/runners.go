@@ -86,9 +86,9 @@ type Config struct {
 }
 
 // Step is the grid job pods are read on: fine enough for a one-minute job.
-// ShareStep is the grid the cluster's averages are read on, where a coarse
-// grid gives the same average for a fifth of the work. Slice is how many
-// hours of the window one per-pod question covers: Azure's managed
+// ShareStep is the grid the cluster's totals are read on, where a coarse
+// grid gives the same share for a fifth of the work. Slice is how many
+// hours of the window one question that reads pods covers: Azure's managed
 // Prometheus refuses a week, or even a day, of every job pod at a
 // one-minute grid in one question, and answers six hours of it in a second.
 const (
@@ -103,11 +103,15 @@ const Sliced = "/"
 
 func quote(s string) string { return strconv.Quote(s) }
 
-// Queries are the round's questions, by name. The per-pod ones come in
-// slices of the window, newest first, each named <name>/<slice>; the
-// slices do not overlap, so their answers add up to the window's.
+// Queries are the round's questions, by name. Every question that reads
+// pods comes in slices of the window, newest first, each named
+// <name>/<slice>; the slices do not overlap, so their answers add up to
+// the window's. A week of every pod in one question is what a Prometheus
+// with a query cost limit refuses on a cluster that starts a pod for
+// every job.
 func Queries(c Config) map[string]string {
 	pods := fmt.Sprintf(`namespace=%s, pod=~%s`, quote(c.Namespace), quote(podPatterns[c.Forge]))
+	ns := `namespace=` + quote(c.Namespace)
 	q := map[string]string{}
 	for i, end := 0, 0; end < int(c.Hours); i++ {
 		span := min(Slice, int(c.Hours)-end)
@@ -115,27 +119,29 @@ func Queries(c Config) map[string]string {
 		if end > 0 {
 			offset = fmt.Sprintf(" offset %dh", end)
 		}
-		over := func(inner string) string {
-			return fmt.Sprintf(`sum_over_time((%s)[%dh:%s]%s) * %d`, inner, span, promDuration(Step), offset, int(Step.Seconds()))
+		over := func(inner string, step time.Duration) string {
+			return fmt.Sprintf(`sum_over_time((%s)[%dh:%s]%s) * %d`, inner, span, promDuration(step), offset, int(step.Seconds()))
 		}
 		at := Sliced + strconv.Itoa(i)
-		q["pod_seconds"+at] = over(`group by (pod) (` + kubernetes.Resources("requests", pods, "cpu") + `)`)
-		q["cpu_seconds"+at] = over(`sum by (pod) (` + kubernetes.Resources("requests", pods, "cpu") + `)`)
-		q["memory_seconds"+at] = over(`sum by (pod) (` + kubernetes.Resources("requests", pods, "memory") + `)`)
+		q["pod_seconds"+at] = over(`group by (pod) (`+kubernetes.Resources("requests", pods, "cpu")+`)`, Step)
+		q["cpu_seconds"+at] = over(`sum by (pod) (`+kubernetes.Resources("requests", pods, "cpu")+`)`, Step)
+		q["memory_seconds"+at] = over(`sum by (pod) (`+kubernetes.Resources("requests", pods, "memory")+`)`, Step)
+		if c.Nodes == "" {
+			// What the namespace and the cluster requested, in core- and
+			// byte-seconds; the pool's share is the one over the other.
+			total := func(sel, resource string) string {
+				return over(`sum(`+kubernetes.Resources("requests", sel, resource)+`) or vector(0)`, ShareStep)
+			}
+			q["ns_cpu"+at] = total(ns, "cpu")
+			q["ns_memory"+at] = total(ns, "memory")
+			q["all_cpu"+at] = total("", "cpu")
+			q["all_memory"+at] = total("", "memory")
+		}
 		end += span
 	}
 	if c.Nodes != "" {
 		q["node_hours"] = fmt.Sprintf(`sum_over_time((count(kube_node_info{node=~%s}) or vector(0))[%s:%s]) / %d`, quote(c.Nodes), c.Window, promDuration(Step), int(time.Hour/Step))
-		return q
 	}
-	avg := func(sel, resource string) string {
-		return fmt.Sprintf(`avg_over_time((sum(%s) or vector(0))[%s:%s])`, kubernetes.Resources("requests", sel, resource), c.Window, promDuration(ShareStep))
-	}
-	ns := `namespace=` + quote(c.Namespace)
-	q["ns_cpu"] = avg(ns, "cpu")
-	q["ns_memory"] = avg(ns, "memory")
-	q["all_cpu"] = avg("", "cpu")
-	q["all_memory"] = avg("", "memory")
 	return q
 }
 
@@ -224,12 +230,17 @@ func RunnerSetNames(samples []promapi.Sample) map[string]string {
 // PoolFrom reads the pool's figures from the round's answers.
 func PoolFrom(c Config, answers map[string][]promapi.Sample) (Pool, error) {
 	p := Pool{Namespace: c.Namespace, Nodes: c.Nodes, PricePerHour: c.PricePerHour}
+	// one adds up a question's slices: one value each.
 	one := func(name string) (float64, error) {
 		s := answers[name]
-		if len(s) != 1 {
-			return 0, fmt.Errorf("%s: want one value, got %d", name, len(s))
+		if len(s) == 0 {
+			return 0, fmt.Errorf("%s: want a value, got none", name)
 		}
-		return s[0].Value, nil
+		var v float64
+		for _, x := range s {
+			v += x.Value
+		}
+		return v, nil
 	}
 	if c.Nodes != "" {
 		h, err := one("node_hours")

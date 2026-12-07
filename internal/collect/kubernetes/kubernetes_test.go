@@ -3,9 +3,11 @@ package kubernetes
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -186,7 +188,7 @@ func TestRankPutsRiskFirst(t *testing.T) {
 }
 
 func TestQueriesTakeTheBusiestPodOfEachWorkload(t *testing.T) {
-	q := Parted("7d", Whole)
+	q := Parted("7d", nil, Whole)
 	want := `max by (namespace, workload, workload_type, container) (quantile_over_time(0.95, node_namespace_pod_container:container_cpu_usage_seconds_total:sum_irate[7d]) * on (namespace, pod) group_left (workload, workload_type) max_over_time(namespace_workload_pod:kube_pod_owner:relabel[7d]))`
 	if q["cpu_p95"] != want {
 		t.Errorf("cpu_p95 =\n%s\nwant\n%s", q["cpu_p95"], want)
@@ -220,18 +222,31 @@ func TestQueriesTakeTheBusiestPodOfEachWorkload(t *testing.T) {
 // In a part, every selector of a pod's series takes the part, so a pod's
 // use and its owner stay together; a Job's owner takes it by its name.
 func TestAPartPicksEverySeriesOfItsPods(t *testing.T) {
-	p := Whole.Split()[1]
-	m := p.On("pod")
+	scope := ScopeOf(answers(t))
+	p := Whole.Split(nil)[1]
+	for _, s := range []*Scope{nil, scope} {
+		partPicksEverySeries(t, s, p)
+	}
+	for _, q := range Whole.Split(scope) {
+		if !q.Empty(scope) {
+			partPicksEverySeries(t, scope, q)
+		}
+	}
+}
+
+func partPicksEverySeries(t *testing.T, s *Scope, p Part) {
+	t.Helper()
+	m := strings.Join(p.On(s, "pod"), ", ")
 	sel := regexp.MustCompile(`([a-zA-Z_:]+)(\{[^}]*\})?\[7d\]`)
 	infos := regexp.MustCompile(`kube_pod_init_container_info\{[^}]*\}`)
-	for name, expr := range Parted("7d", p) {
+	for name, expr := range Parted("7d", s, p) {
 		uses := sel.FindAllStringSubmatch(expr, -1)
 		if len(uses) == 0 {
 			t.Errorf("%s reads no window: %s", name, expr)
 		}
 		label := m
 		if name == "job_owners" {
-			label = p.On("job_name")
+			label = strings.Join(p.On(s, "job_name"), ", ")
 		}
 		for _, u := range uses {
 			if !strings.Contains(u[2], label) {
@@ -263,7 +278,7 @@ func TestPartsCoverEveryNameOnce(t *testing.T) {
 	for depth := 1; depth <= 3; depth++ {
 		var next []Part
 		for _, p := range leaves {
-			next = append(next, p.Split()...)
+			next = append(next, p.Split(nil)...)
 		}
 		leaves = next
 		if len(leaves) != pow(Fanout, depth) {
@@ -297,17 +312,9 @@ func TestPartsCoverEveryNameOnce(t *testing.T) {
 			}
 		}
 	}
-	if Whole.On("pod") != "" || Whole.String() != "whole" {
+	if len(Whole.On(nil, "pod")) != 0 || Whole.String() != "whole" {
 		t.Error("the whole picks nothing")
 	}
-}
-
-func pow(a, b int) int {
-	n := 1
-	for ; b > 0; b-- {
-		n *= a
-	}
-	return n
 }
 
 func costRefusal() error {
@@ -326,7 +333,7 @@ func TestAskSplitsARefusedPartAndKeepsThePlan(t *testing.T) {
 		}
 		return []promapi.Sample{{Labels: map[string]string{"part": p.String()}, Value: 1}}, nil
 	}
-	samples, plan, err := Ask(context.Background(), ask, []Part{Whole})
+	samples, plan, err := Ask(context.Background(), nil, ask, []Part{Whole})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,17 +341,17 @@ func TestAskSplitsARefusedPartAndKeepsThePlan(t *testing.T) {
 		t.Fatalf("plan %d, samples %d, refused %d", len(plan), len(samples), refused)
 	}
 	asked, refused = 0, 0
-	if _, again, err := Ask(context.Background(), ask, plan); err != nil || refused != 0 || asked != len(plan) || len(again) != len(plan) {
+	if _, again, err := Ask(context.Background(), nil, ask, plan); err != nil || refused != 0 || asked != len(plan) || len(again) != len(plan) {
 		t.Fatalf("the kept plan: asked %d, refused %d, err %v", asked, refused, err)
 	}
 	// Any other failure fails the round, and so does a part too deep to split.
-	if _, _, err := Ask(context.Background(), func(context.Context, Part) ([]promapi.Sample, error) {
+	if _, _, err := Ask(context.Background(), nil, func(context.Context, Part) ([]promapi.Sample, error) {
 		return nil, &promapi.Error{Status: 429, Message: "Too many requests"}
 	}, []Part{Whole}); err == nil {
 		t.Error("a rate limit is no reason to split")
 	}
 	asked = 0
-	if _, _, err := Ask(context.Background(), func(context.Context, Part) ([]promapi.Sample, error) {
+	if _, _, err := Ask(context.Background(), nil, func(context.Context, Part) ([]promapi.Sample, error) {
 		asked++
 		return nil, costRefusal()
 	}, []Part{Whole}); err == nil || !promapi.TooLarge(err) || asked > 1+Fanout*MaxDepth {
@@ -404,5 +411,155 @@ func TestResourcesCountSidecars(t *testing.T) {
 	}
 	if q := Resources("limits", "", "memory"); !strings.Contains(q, `kube_pod_container_resource_limits{resource="memory"}`) {
 		t.Errorf("no selector: %s", q)
+	}
+}
+
+func sample(labels ...string) promapi.Sample {
+	s := promapi.Sample{Labels: map[string]string{}, Value: 1}
+	for i := 0; i+1 < len(labels); i += 2 {
+		s.Labels[labels[i]] = labels[i+1]
+	}
+	return s
+}
+
+// pick reads a matcher's regexp as Prometheus does, anchored.
+func pick(t *testing.T, matcher string) *regexp.Regexp {
+	t.Helper()
+	_, quoted, ok := strings.Cut(matcher, "=~")
+	if !ok {
+		_, quoted, _ = strings.Cut(matcher, "=")
+		v, err := strconv.Unquote(quoted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return regexp.MustCompile(`^(?:` + regexp.QuoteMeta(v) + `)$`)
+	}
+	v, err := strconv.Unquote(quoted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return regexp.MustCompile(`^(?:` + v + `)$`)
+}
+
+// The window questions read the pods of the workloads that run now, a
+// CronJob and a runner set between runs included, and never a CI job's
+// own pod or a one-off Job's.
+func TestScopeReadsOnlyWhatRunsNow(t *testing.T) {
+	long := strings.Repeat("a", 70)
+	scope := ScopeOf(map[string][]promapi.Sample{
+		"pods": {
+			sample("namespace", "web", "workload", "shop", "workload_type", "deployment"),
+			sample("namespace", "web2", "workload", "shop-worker", "workload_type", "deployment"),
+			sample("namespace", "web", "workload", long, "workload_type", "deployment"),
+			sample("namespace", "db", "workload", "pg.main", "workload_type", "statefulset"),
+			sample("namespace", "ci", "workload", "runner-ab12cd-project-42-concurrent-0-zz9xk", "workload_type", BarePod),
+			sample("namespace", "ci", "workload", "migrate-once", "workload_type", "job"),
+			sample("namespace", "batch", "workload", "nightly-29900000", "workload_type", "job"),
+			sample("namespace", "arc", "workload", "repo-a-runner-b4k7q", "workload_type", "EphemeralRunner"),
+		},
+		"cronjobs":    {sample("namespace", "batch", "cronjob", "nightly"), sample("namespace", "batch", "cronjob", "weekly")},
+		"runner_sets": {sample("namespace", "arc", "workload", "repo-b-runner-x9z2m", "workload_type", "EphemeralRunner")},
+	})
+	if scope.Len() != 7 {
+		t.Errorf("scope holds %d starts of names, want 7 (shop-worker folds into shop)", scope.Len())
+	}
+	ms := Whole.On(scope, "pod")
+	if len(ms) != 2 {
+		t.Fatalf("matchers %v", ms)
+	}
+	ns, pods := pick(t, ms[0]), pick(t, ms[1])
+	for _, n := range []string{"web", "web2", "db", "batch", "arc"} {
+		if !ns.MatchString(n) {
+			t.Errorf("namespace %s is left out: %s", n, ms[0])
+		}
+	}
+	if ns.MatchString("ci") {
+		t.Errorf("the CI namespace runs nothing to size: %s", ms[0])
+	}
+	for _, p := range []string{"shop-7d9f8c6b5-x2k4q", "shop-worker-55f7c-abcde", long[:58] + "x2k4q", "pg.main-0", "nightly-29900000-8hq7m", "weekly-29899000-q2w4e", "repo-a-runner-b4k7q", "repo-b-runner-x9z2m"} {
+		if !pods.MatchString(p) {
+			t.Errorf("pod %s is left out", p)
+		}
+	}
+	for _, p := range []string{"runner-ab12cd-project-42-concurrent-0-zz9xk", "migrate-once-8hq7m", "pgxmain-0"} {
+		if pods.MatchString(p) {
+			t.Errorf("pod %s is read", p)
+		}
+	}
+	if q := RunnerSets("7d", Whole); !strings.Contains(q, `workload_type=~"(?i)ephemeralrunner"`) {
+		t.Errorf("runner sets: %s", q)
+	}
+}
+
+// A refused scope splits by its workloads first, each whole in one part
+// at every level and in the same part from round to round; one workload
+// left splits by its pods' names.
+func TestAScopeSplitsByWorkloadsThenByPods(t *testing.T) {
+	var pods []promapi.Sample
+	for i := 0; i < 40; i++ {
+		pods = append(pods, sample("namespace", "web", "workload", fmt.Sprintf("app%02d", i), "workload_type", "deployment"))
+	}
+	scope := ScopeOf(map[string][]promapi.Sample{"pods": pods})
+	again := ScopeOf(map[string][]promapi.Sample{"pods": append(pods, sample("namespace", "web", "workload", "zz-new", "workload_type", "deployment"))})
+	leaves := []Part{Whole}
+	for level := 1; level <= 2; level++ {
+		var next []Part
+		for _, p := range leaves {
+			next = append(next, p.Split(scope)...)
+		}
+		leaves = next
+		if len(leaves) != pow(Fanout, level) {
+			t.Fatalf("level %d: %d parts", level, len(leaves))
+		}
+		for i := 0; i < 40; i++ {
+			name := fmt.Sprintf("app%02d-6b5f-x2k4q", i)
+			hit, hitAgain := 0, 0
+			for _, p := range leaves {
+				if !p.Empty(scope) && pick(t, p.On(scope, "pod")[1]).MatchString(name) {
+					hit++
+					if !p.Empty(again) && pick(t, p.On(again, "pod")[1]).MatchString(name) {
+						hitAgain++
+					}
+				}
+			}
+			if hit != 1 || hitAgain != 1 {
+				t.Errorf("level %d: %s is in %d parts, %d next round", level, name, hit, hitAgain)
+			}
+		}
+	}
+	one := ScopeOf(map[string][]promapi.Sample{"cronjobs": {sample("namespace", "batch", "cronjob", "every-minute")}})
+	parts := Whole.Split(one)
+	if len(parts) != Fanout || parts[0].Level != 0 || len(parts[0].On(one, "pod")) != 3 {
+		t.Fatalf("one workload splits by its pods' names: %+v", parts)
+	}
+}
+
+// A part the store cannot answer in time splits like one it refuses, and
+// a part with no workload is never asked.
+func TestAskSplitsATimeout(t *testing.T) {
+	var pods []promapi.Sample
+	for i := 0; i < 3; i++ {
+		pods = append(pods, sample("namespace", "web", "workload", fmt.Sprintf("app%d", i), "workload_type", "deployment"))
+	}
+	scope := ScopeOf(map[string][]promapi.Sample{"pods": pods})
+	var asked int
+	_, plan, err := Ask(context.Background(), scope, func(_ context.Context, p Part) ([]promapi.Sample, error) {
+		asked++
+		if p.Depth() == 0 {
+			return nil, &promapi.Error{Path: "/api/v1/query", Status: 504, Text: "504 Gateway Timeout", Message: `{"status":"error","errorType":"Gateway Timeout","error":"Failed to fetch response in time."}`}
+		}
+		return nil, nil
+	}, []Part{Whole})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonEmpty := 0
+	for _, p := range plan {
+		if !p.Empty(scope) {
+			nonEmpty++
+		}
+	}
+	if len(plan) != Fanout || asked != 1+nonEmpty {
+		t.Errorf("plan %d parts, asked %d, %d hold a workload", len(plan), asked, nonEmpty)
 	}
 }
