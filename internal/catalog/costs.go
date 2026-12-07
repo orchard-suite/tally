@@ -44,15 +44,58 @@ type Costs struct {
 	blueprints []string
 	field      string
 	budget     string
+	writes     Writes
 	inst       *collect.Instruments
 	log        *slog.Logger
 	offered    map[string]bool
 }
 
+// Writes is which groups of cost fields the ledger writes onto an
+// account's entity. Actuals are the last month, this month so far, and
+// the monthly average; the forecast is this month's, with its range.
+// cost_updated goes with either.
+type Writes struct {
+	Actuals  bool
+	Forecast bool
+}
+
+// AllWrites is what an estate that names no groups gets.
+var AllWrites = Writes{Actuals: true, Forecast: true}
+
+// ParseWrites reads COST_CATALOG_WRITE: groups (actuals, forecast),
+// comma-separated. Unset writes both; empty or none writes neither.
+func ParseWrites(value string, set bool) (Writes, error) {
+	if !set {
+		return AllWrites, nil
+	}
+	var w Writes
+	for _, g := range strings.Split(value, ",") {
+		switch g = strings.ToLower(strings.TrimSpace(g)); g {
+		case "", "none":
+		case "actuals":
+			w.Actuals = true
+		case "forecast":
+			w.Forecast = true
+		default:
+			return Writes{}, fmt.Errorf("COST_CATALOG_WRITE: %q is not actuals, forecast, or none", g)
+		}
+	}
+	return w, nil
+}
+
+// None is true when no cost field is written.
+func (w Writes) None() bool { return !w.Actuals && !w.Forecast }
+
 // CostsFromEnv builds it from ORRERY_URL, ORRERY_READ_TOKEN, and
 // COST_CATALOG_BLUEPRINTS, or nil when any is unset. ORRERY_TOKEN, a
-// source token, lets it write the summaries too.
-func CostsFromEnv(log *slog.Logger, inst *collect.Instruments) *Costs {
+// source token, lets it write the summaries too, the groups
+// COST_CATALOG_WRITE names.
+func CostsFromEnv(log *slog.Logger, inst *collect.Instruments) (*Costs, error) {
+	value, set := os.LookupEnv("COST_CATALOG_WRITE")
+	writes, err := ParseWrites(value, set)
+	if err != nil {
+		return nil, err
+	}
 	base, read := os.Getenv("ORRERY_URL"), os.Getenv("ORRERY_READ_TOKEN")
 	var blueprints []string
 	for _, b := range strings.Split(os.Getenv("COST_CATALOG_BLUEPRINTS"), ",") {
@@ -62,21 +105,34 @@ func CostsFromEnv(log *slog.Logger, inst *collect.Instruments) *Costs {
 	}
 	if base == "" || read == "" || len(blueprints) == 0 {
 		log.Info("cost catalog off", "reason", "ORRERY_URL, ORRERY_READ_TOKEN, and COST_CATALOG_BLUEPRINTS are not all set")
-		return nil
+		return nil, nil
 	}
-	c := &Costs{reader: orrery.New(base, read, orrery.WithLogger(log)), blueprints: blueprints, field: "resource_id", budget: "budget_month_cents", inst: inst, log: log, offered: map[string]bool{}}
+	c := &Costs{reader: orrery.New(base, read, orrery.WithLogger(log)), blueprints: blueprints, field: "resource_id", budget: "budget_month_cents", writes: writes, inst: inst, log: log, offered: map[string]bool{}}
 	if f := os.Getenv("COST_CATALOG_FIELD"); f != "" {
 		c.field = f
 	}
 	if f := os.Getenv("COST_BUDGET_FIELD"); f != "" {
 		c.budget = f
 	}
-	if token := os.Getenv("ORRERY_TOKEN"); token != "" {
-		c.writer = orrery.New(base, token, orrery.WithLogger(log))
-	} else {
+	switch token := os.Getenv("ORRERY_TOKEN"); {
+	case token == "":
 		log.Info("cost summaries not written", "reason", "ORRERY_TOKEN is unset")
+	case writes.None():
+		log.Info("cost summaries not written", "reason", "COST_CATALOG_WRITE names no fields")
+	default:
+		c.writer = orrery.New(base, token, orrery.WithLogger(log))
+		log.Info("cost summaries written", "actuals", writes.Actuals, "forecast", writes.Forecast)
 	}
-	return c
+	return c, nil
+}
+
+// Writes is which cost fields it writes onto the catalog: none without a
+// source token.
+func (c *Costs) Writes() Writes {
+	if c.writer == nil {
+		return Writes{}
+	}
+	return c.writes
 }
 
 // IDs maps each provider id to its entity.
@@ -176,11 +232,12 @@ func (c *Costs) Logs(ctx context.Context, entity string) ([]explain.Log, error) 
 	return out, nil
 }
 
-// SummaryEntities shapes each account's summary and this month's
-// forecast into an enrich write on the entity that holds the account,
-// skipping an account the catalog does not hold. An account with no
-// forecast writes none.
-func SummaryEntities(summaries []ledger.Summary, forecasts map[string]ledger.Forecast, entityOf map[string]string, at time.Time) []orrery.Entity {
+// SummaryEntities shapes the groups w names of each account's summary and
+// this month's forecast into an enrich write on the entity that holds the
+// account, skipping an account the catalog does not hold. An account with
+// no forecast writes none, and with only the forecast written, no write
+// at all: cost_updated says when what was written was written.
+func SummaryEntities(w Writes, summaries []ledger.Summary, forecasts map[string]ledger.Forecast, entityOf map[string]string, at time.Time) []orrery.Entity {
 	var out []orrery.Entity
 	for _, s := range summaries {
 		e := entityOf[s.Account]
@@ -188,17 +245,21 @@ func SummaryEntities(summaries []ledger.Summary, forecasts map[string]ledger.For
 		if !ok {
 			continue
 		}
-		fields := map[string]any{
-			LastMonthField:      ledger.Cents(s.LastMonth),
-			MonthToDateField:    ledger.Cents(s.MonthToDate),
-			MonthlyAverageField: ledger.Cents(s.MonthlyAverage),
-			CostUpdatedField:    at.UTC().Format(time.RFC3339),
+		fields := map[string]any{}
+		if w.Actuals {
+			fields[LastMonthField] = ledger.Cents(s.LastMonth)
+			fields[MonthToDateField] = ledger.Cents(s.MonthToDate)
+			fields[MonthlyAverageField] = ledger.Cents(s.MonthlyAverage)
 		}
-		if f, ok := forecasts[s.Account]; ok && f.Through != nil {
+		if f, ok := forecasts[s.Account]; w.Forecast && ok && f.Through != nil {
 			fields[ForecastField] = ledger.Cents(f.Forecast)
 			fields[ForecastLowField] = ledger.Cents(f.Low)
 			fields[ForecastHighField] = ledger.Cents(f.High)
 		}
+		if len(fields) == 0 {
+			continue
+		}
+		fields[CostUpdatedField] = at.UTC().Format(time.RFC3339)
 		out = append(out, orrery.Entity{Blueprint: blueprint, Key: key, Fields: fields})
 	}
 	return out
@@ -209,17 +270,24 @@ func money(title, description, currency string) map[string]any {
 		"format": map[string]any{"kind": "currency", "currency": currency, "minor": true}}
 }
 
-// CostFields are the fields tally offers on an account's blueprint.
-func CostFields(currency string) map[string]any {
-	return map[string]any{
-		LastMonthField:      money("Cost last month", "Last month's effective (amortized) cost, from the provider's cost rows. Written by tally.", currency),
-		MonthToDateField:    money("Cost this month", "This month's effective cost so far. Written by tally.", currency),
-		MonthlyAverageField: money("Average monthly cost", "The average effective cost of the whole months of the last year. Written by tally.", currency),
-		ForecastField:       money("Cost forecast this month", "This month's effective cost forecast to its end: fixed charges as billed, usage at its last week's run rate. Written by tally.", currency),
-		ForecastLowField:    money("Cost forecast, low", "The low end of the forecast's range. Written by tally.", currency),
-		ForecastHighField:   money("Cost forecast, high", "The high end of the forecast's range. Written by tally.", currency),
-		CostUpdatedField:    map[string]any{"type": "datetime", "title": "Cost updated", "description": "When tally last wrote the account's cost."},
+// CostFields are the fields tally offers on an account's blueprint: only
+// those of the groups w names, so the hub shows no field nobody fills.
+func CostFields(w Writes, currency string) map[string]any {
+	out := map[string]any{}
+	if w.Actuals {
+		out[LastMonthField] = money("Cost last month", "Last month's effective (amortized) cost, from the provider's cost rows. Written by tally.", currency)
+		out[MonthToDateField] = money("Cost this month", "This month's effective cost so far. Written by tally.", currency)
+		out[MonthlyAverageField] = money("Average monthly cost", "The average effective cost of the whole months of the last year. Written by tally.", currency)
 	}
+	if w.Forecast {
+		out[ForecastField] = money("Cost forecast this month", "This month's effective cost forecast to its end: fixed charges as billed, usage at its last week's run rate. Written by tally.", currency)
+		out[ForecastLowField] = money("Cost forecast, low", "The low end of the forecast's range. Written by tally.", currency)
+		out[ForecastHighField] = money("Cost forecast, high", "The high end of the forecast's range. Written by tally.", currency)
+	}
+	if len(out) > 0 {
+		out[CostUpdatedField] = map[string]any{"type": "datetime", "title": "Cost updated", "description": "When tally last wrote the account's cost fields."}
+	}
+	return out
 }
 
 // Write offers the fields on each blueprint written and writes the

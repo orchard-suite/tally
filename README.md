@@ -425,6 +425,18 @@ effective cost, this month's forecast beside them
 `cost_forecast_high_cents`), and `cost_updated`, written in enrich mode in
 the scope `tally-cost`.
 
+`COST_CATALOG_WRITE` names which of those groups tally writes, so an
+estate with another source of truth for one of them keeps it: `actuals`
+(last month, this month so far, and the monthly average), `forecast` (the
+three forecast fields), comma-separated. Unset writes both, as before. An
+estate whose billing system writes the actuals sets
+`COST_CATALOG_WRITE=forecast`. Empty or `none` writes no cost field. Either
+way the rows still map to their entities, and `ORRERY_TOKEN` still writes
+the other collectors' fields. `cost_updated` goes with whatever is written
+and says when; an account with nothing to write (no forecast yet, when
+only the forecast is written) is left alone. The blueprint is offered only
+the fields tally writes.
+
 An explanation (Orchard decision 1014) is a difference with each new,
 gone, or moved line set beside its evidence: the changes the change
 record holds for the line's thing, the group that holds it, and its
@@ -645,6 +657,7 @@ page's telemetry goes through `POST /api/telemetry` as the Faro app
 | `COST_INTERVAL`, `COST_KEEP_MONTHS` | `6h`, `13` | How often the ledger reads its clouds; how many whole months before this one it keeps, 13 or more |
 | `COST_BROKER`, `COST_BROKER_NAMESPACE`, `COST_BROKER_TOPIC` | off | `servicebus` sends `cost.period_closed` to that Service Bus topic as the Azure identity |
 | `COST_CATALOG_BLUEPRINTS`, `COST_CATALOG_FIELD` | off, `resource_id` | The catalog blueprints whose entities hold a provider id, and the field it is in |
+| `COST_CATALOG_WRITE` | `actuals,forecast` | The cost fields written onto each account's entity: `actuals`, `forecast`, both, or `none`; the mapping stays either way |
 | `ANNALS_URL`, `ANNALS_TOKEN` | off | The change record an explanation reads, with a reader token |
 | `COST_BUDGET_FIELD` | `budget_month_cents` | The catalog field that holds an entity's monthly budget, in cents, read beside a forecast |
 | `COST_TOKENS` | empty | `name=<sha256 hex of its token>,...`: who may read the cost ledger on the API port and its MCP tools |

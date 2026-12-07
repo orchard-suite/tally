@@ -253,7 +253,10 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if details != nil {
 		clouds = append(clouds, details)
 	}
-	costCatalog := catalog.CostsFromEnv(log, inst)
+	costCatalog, err := catalog.CostsFromEnv(log, inst)
+	if err != nil {
+		return err
+	}
 	costs, err := cost.FromEnv(ctx, log, inst, clouds, costCatalog)
 	if err != nil {
 		return err

@@ -299,6 +299,10 @@ func (c *Collector) sendWaiting(ctx context.Context) {
 // publish writes each account's summary and this month's forecast onto
 // its catalog entity.
 func (c *Collector) publish(ctx context.Context, ids map[string]string, now time.Time) error {
+	writes := c.catalog.Writes()
+	if writes.None() {
+		return nil
+	}
 	current := ledger.MonthOf(now)
 	months, err := c.store.AccountMonths(ctx, ledger.Month{Time: current.AddDate(-1, 0, 0)})
 	if err != nil {
@@ -311,13 +315,16 @@ func (c *Collector) publish(ctx context.Context, ids map[string]string, now time
 		if s.Currency != "" {
 			currency = s.Currency
 		}
+		if !writes.Forecast {
+			continue
+		}
 		days, err := c.store.Lines(ctx, ledger.Question{Within: ledger.Within{s.Account}, Period: ledger.Period{From: current.Prev().Time, To: current.End()}, By: ledger.ByService, Daily: true})
 		if err != nil {
 			return fmt.Errorf("forecast %s: %w", s.Account, err)
 		}
 		forecasts[s.Account] = ledger.Project(days, current, ledger.ByService, now)
 	}
-	return c.catalog.Write(ctx, catalog.SummaryEntities(summaries, forecasts, ids, now), catalog.CostFields(currency), now)
+	return c.catalog.Write(ctx, catalog.SummaryEntities(writes, summaries, forecasts, ids, now), catalog.CostFields(writes, currency), now)
 }
 
 func (c *Collector) register() error {
