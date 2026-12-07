@@ -302,7 +302,7 @@ func Queries(window string) map[string]string {
 // its last size from Last.
 func Parted(window string, s *Scope, p Part) map[string]string {
 	pod := p.On(s, "pod")
-	owners := fmt.Sprintf(`max_over_time(%s[%s])`, series(owner, pod...), window)
+	owners := owners(s, p, "["+window+"]")
 	// use applies fn, such as max_over_time(, to each pod's series.
 	use := func(fn, metric string) string {
 		return fmt.Sprintf(`max by (`+keys+`) (%s%s[%s])`+join+`%s)`, fn, series(metric, pod...), window, owners)
@@ -356,7 +356,7 @@ func Slices(hours int) []Slice {
 // Seen is the question for which of a scope's workloads had a pod in a
 // slice of the window, in one part of them.
 func Seen(sl Slice, s *Scope, p Part) string {
-	return fmt.Sprintf(`group by (namespace, workload, workload_type) (max_over_time(%s%s))`, series(owner, p.On(s, "pod")...), sl.Range())
+	return `group by (namespace, workload, workload_type) (` + owners(s, p, sl.Range()) + `)`
 }
 
 // Last are the questions for the last size a workload with no pod running
@@ -368,7 +368,7 @@ func Seen(sl Slice, s *Scope, p Part) string {
 func Last(sl Slice, s *Scope, p Part) map[string]string {
 	pod := p.On(s, "pod")
 	rng := sl.Range()
-	owners := fmt.Sprintf(`max_over_time(%s%s)`, series(owner, pod...), rng)
+	owners := owners(s, p, rng)
 	last := func(kind, resource string) string {
 		r := `resource="` + resource + `"`
 		return fmt.Sprintf(`max by (`+keys+`) ((last_over_time(%[1]s%[4]s) or (last_over_time(%[2]s%[4]s) and on (namespace, pod, container) last_over_time(%[3]s%[4]s)))`+join+`%[5]s)`,
@@ -392,6 +392,20 @@ func Last(sl Slice, s *Scope, p Part) map[string]string {
 func RunnerSets(window string, p Part) string {
 	sel := append([]string{`workload_type=~"(?i)ephemeralrunner"`}, p.On(nil, "pod")...)
 	return fmt.Sprintf(`group by (namespace, workload, workload_type) (max_over_time(%s[%s]))`, series(owner, sel...), window)
+}
+
+// owners is the pod-to-owner map over a range for the part's pods, each
+// joined to its own workload only (Part.Owners).
+func owners(s *Scope, p Part, rng string) string {
+	sels := p.Owners(s)
+	terms := make([]string, len(sels))
+	for i, ms := range sels {
+		terms[i] = fmt.Sprintf(`max_over_time(%s%s)`, series(owner, ms...), rng)
+	}
+	if len(terms) == 1 {
+		return terms[0]
+	}
+	return "(" + strings.Join(terms, " or ") + ")"
 }
 
 // series is a metric's selector with the matchers that are not empty.
@@ -534,7 +548,7 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string, uns
 	listed := make([]bool, len(unsized))
 	reason := func(k key) string {
 		for i, u := range unsized {
-			if u.Holds(k.ns, k.name) {
+			if u.Is(k.ns, k.kind, k.name) {
 				listed[i] = true
 				return u.Reason
 			}

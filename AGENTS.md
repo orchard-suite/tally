@@ -264,9 +264,13 @@ or judged. Tests that
 - A window query about workloads' pods (or Jobs) belongs in
   `kubernetes.Parted`, where every selector of a pod's series takes the
   scope and the part (`Part.On`): the scope (`ScopeOf`) is the pods of
-  the workloads that run now, by namespace and the literal start of their
-  names, so a CI job's pod or a one-off Job's never reaches a window
-  query. A query a Prometheus refuses for its cost or cannot answer in
+  the workloads that run now, each by namespace and the exact names its
+  kind's controller gives its pods (`podPattern`), so a CI job's pod, a
+  one-off Job's, or a namesake's (`app-worker`'s beside `app`'s) never
+  reaches its window query. The owner map takes the part's pods and also
+  their owners (`Part.Owners`), so a pod joins only to its own workload,
+  in one part. Never match a workload, a plugin, or a path by the start of
+  its name alone. A query a Prometheus refuses for its cost or cannot answer in
   time (`promapi.TooLarge`) is asked in parts (`kubernetes.Ask`): by
   workloads, then by the end of one workload's pod names. Parts merge
   only by max and sum; a question about now stays in

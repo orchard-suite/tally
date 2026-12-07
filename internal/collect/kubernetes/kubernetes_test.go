@@ -244,10 +244,14 @@ func TestAPartPicksEverySeriesOfItsPods(t *testing.T) {
 func partPicksEverySeries(t *testing.T, s *Scope, p Part) {
 	t.Helper()
 	m := strings.Join(p.On(s, "pod"), ", ")
-	sel := regexp.MustCompile(`([a-zA-Z_:]+)(\{[^}]*\})?\[7d\]`)
-	infos := regexp.MustCompile(`kube_pod_init_container_info\{[^}]*\}`)
+	var owned []string
+	for _, ms := range p.Owners(s) {
+		owned = append(owned, strings.Join(ms, ", "))
+	}
+	window := regexp.MustCompile(`(` + selectorRe.String() + `|[a-zA-Z_:]+)\[7d\]`)
+	infos := regexp.MustCompile(`kube_pod_init_container_info` + selectorRe.String()[len(`([a-zA-Z_:][a-zA-Z0-9_:]*)`):])
 	for name, expr := range Parted("7d", s, p) {
-		uses := sel.FindAllStringSubmatch(expr, -1)
+		uses := window.FindAllStringSubmatch(expr, -1)
 		if len(uses) == 0 {
 			t.Errorf("%s reads no window: %s", name, expr)
 		}
@@ -256,7 +260,18 @@ func partPicksEverySeries(t *testing.T, s *Scope, p Part) {
 			label = strings.Join(p.On(s, "job_name"), ", ")
 		}
 		for _, u := range uses {
-			if !strings.Contains(u[2], label) {
+			if u[2] == owner {
+				// The owner map takes the part by its pods and their owners.
+				found := false
+				for _, o := range owned {
+					found = found || u[3] == o
+				}
+				if !found {
+					t.Errorf("%s: %s is none of the part's owners %v", name, u[0], owned)
+				}
+				continue
+			}
+			if !strings.Contains(u[3], label) {
 				t.Errorf("%s: %s lacks %s", name, u[0], label)
 			}
 		}
@@ -468,8 +483,8 @@ func TestScopeReadsOnlyWhatRunsNow(t *testing.T) {
 		"cronjobs":    {sample("namespace", "batch", "cronjob", "nightly"), sample("namespace", "batch", "cronjob", "weekly")},
 		"runner_sets": {sample("namespace", "arc", "workload", "repo-b-runner-x9z2m", "workload_type", "EphemeralRunner")},
 	})
-	if scope.Len() != 7 {
-		t.Errorf("scope holds %d starts of names, want 7 (shop-worker folds into shop)", scope.Len())
+	if scope.Len() != 8 {
+		t.Errorf("scope holds %d workloads, want 8", scope.Len())
 	}
 	ms := Whole.On(scope, "pod")
 	if len(ms) != 2 {
@@ -484,18 +499,113 @@ func TestScopeReadsOnlyWhatRunsNow(t *testing.T) {
 	if ns.MatchString("ci") {
 		t.Errorf("the CI namespace runs nothing to size: %s", ms[0])
 	}
-	for _, p := range []string{"shop-7d9f8c6b5-x2k4q", "shop-worker-55f7c-abcde", long[:58] + "x2k4q", "pg.main-0", "nightly-29900000-8hq7m", "weekly-29899000-q2w4e", "repo-a-runner-b4k7q", "repo-b-runner-x9z2m"} {
+	for _, p := range []string{"shop-7d9f8c6b5-x2k4q", "shop-worker-55f7c-bcdfg", long[:58] + "x2k4q", "pg.main-0", "nightly-29900000-8hq7m", "weekly-29899000-q2w4x", "repo-a-runner-b4k7q", "repo-b-runner-x9z2m"} {
 		if !pods.MatchString(p) {
 			t.Errorf("pod %s is left out", p)
 		}
 	}
-	for _, p := range []string{"runner-ab12cd-project-42-concurrent-0-zz9xk", "migrate-once-8hq7m", "pgxmain-0"} {
+	for _, p := range []string{"runner-ab12cd-project-42-concurrent-0-zz9xk", "migrate-once-8hq7m", "pgxmain-0", "shop-x2k4q", "pg.main-backup-0"} {
 		if pods.MatchString(p) {
 			t.Errorf("pod %s is read", p)
 		}
 	}
 	if q := RunnerSets("7d", Whole); !strings.Contains(q, `workload_type=~"(?i)ephemeralrunner"`) {
 		t.Errorf("runner sets: %s", q)
+	}
+}
+
+// A workload whose name starts another's takes only its own pods, by the
+// names each controller gives them: a Deployment app beside a Deployment
+// app-worker, a CronJob app-pusher, and a StatefulSet app-db. A pod one
+// workload's names happen to match, a DaemonSet app-bcd's beside the
+// Deployment app's, joins only to its own owner, so no pod counts under two
+// workloads in any split.
+func TestANamesakeKeepsItsOwnPods(t *testing.T) {
+	type pod struct{ name, owner, kind, workload string }
+	pods := []pod{
+		{"app-7c9f8b6d4-x2k9z", "app", "deployment", "app"},
+		{"app-7c9f8b6d4-q8w2n", "app", "deployment", "app"},
+		{"app-worker-5d8f7c9b6-q2w4r", "app-worker", "deployment", "app-worker"},
+		{"app-pusher-29900000-b7k2m", "app-pusher-29900000", "job", "app-pusher"},
+		{"app-pusher-29900005-c4n8p", "app-pusher-29900005", "job", "app-pusher"},
+		{"app-db-0", "app-db", "statefulset", "app-db"},
+		{"app-db-1", "app-db", "statefulset", "app-db"},
+		{"app-bcd-x2k9z", "app-bcd", "daemonset", "app-bcd"},
+	}
+	scope := ScopeOf(map[string][]promapi.Sample{
+		"pods": {
+			sample("namespace", "shop", "workload", "app", "workload_type", "deployment"),
+			sample("namespace", "shop", "workload", "app-worker", "workload_type", "deployment"),
+			sample("namespace", "shop", "workload", "app-db", "workload_type", "statefulset"),
+			sample("namespace", "shop", "workload", "app-bcd", "workload_type", "daemonset"),
+		},
+		"cronjobs": {sample("namespace", "shop", "cronjob", "app-pusher")},
+	})
+	if scope.Len() != 5 {
+		t.Fatalf("scope holds %d workloads, want 5", scope.Len())
+	}
+	// Alone, each workload's pattern reads only its own pods, but the
+	// Deployment app's, which also reads the DaemonSet app-bcd's.
+	for _, e := range scope.entries {
+		re := regexp.MustCompile(`^(?:` + podPattern(e.kind, e.name) + `)$`)
+		for _, p := range pods {
+			own := p.workload == e.name
+			if re.MatchString(p.name) != own && !(e.name == "app" && p.workload == "app-bcd") {
+				t.Errorf("%s %s reads %s: %v", e.kind, e.name, p.name, !own)
+			}
+		}
+	}
+	// In every split, each pod joins to its own workload in exactly one
+	// part.
+	leaves := []Part{Whole}
+	for level := 0; level <= 3; level++ {
+		for _, p := range pods {
+			joined := 0
+			for _, part := range leaves {
+				if part.Empty(scope) {
+					continue
+				}
+				for _, sel := range part.Owners(scope) {
+					s := selector{metric: owner}
+					for _, m := range sel {
+						s.matchers = append(s.matchers, selectors(t, "x{"+m+"}")[0].matchers...)
+					}
+					if s.picks(t, map[string]string{"namespace": "shop", "pod": p.name, "workload": p.owner, "workload_type": p.kind}, "namespace", "pod", "workload", "workload_type") {
+						joined++
+					}
+				}
+			}
+			if joined != 1 {
+				t.Errorf("level %d: %s joins in %d parts", level, p.name, joined)
+			}
+		}
+		var next []Part
+		for _, p := range leaves {
+			if p.Empty(scope) {
+				continue
+			}
+			next = append(next, p.Split(scope)...)
+		}
+		leaves = next
+	}
+	// A member holds only its own owners.
+	app := Member{Namespace: "shop", Workload: "app", Kind: "deployment"}
+	pusher := Member{Namespace: "shop", Workload: "app-pusher", Kind: CronJob}
+	for _, c := range []struct {
+		m          Member
+		kind, name string
+		want       bool
+	}{
+		{app, "deployment", "app", true},
+		{app, "deployment", "app-worker", false},
+		{app, "daemonset", "app", false},
+		{pusher, "job", "app-pusher-29900000", true},
+		{pusher, "job", "app-pusher-k8s-29900000", false},
+		{pusher, "job", "app-pusher-", false},
+	} {
+		if got := c.m.Holds("shop", c.kind, c.name); got != c.want {
+			t.Errorf("%s holds %s %s: %v", c.m, c.kind, c.name, got)
+		}
 	}
 }
 
@@ -689,7 +799,7 @@ func TestShapeKeepsAnUnsizedWorkloadUnjudged(t *testing.T) {
 }
 
 // A scope divides by the workloads a sample names, their owners folded
-// in, and loses the members a round refused; a member keeps its part.
+// in and of their own kind, and loses the members a round refused; a member keeps its part.
 func TestScopeDividesByWhatAnswered(t *testing.T) {
 	scope := ScopeOf(map[string][]promapi.Sample{
 		"pods": {
@@ -701,7 +811,8 @@ func TestScopeDividesByWhatAnswered(t *testing.T) {
 		"runner_sets": {sample("namespace", "arc", "workload", "repo-a-runner-b4k7q", "workload_type", "EphemeralRunner")},
 	})
 	in, out := scope.Divide([]promapi.Sample{
-		sample("namespace", "web", "workload", "shop"),
+		sample("namespace", "web", "workload", "shop", "workload_type", "deployment"),
+		sample("namespace", "web", "workload", "shop", "workload_type", "statefulset"),
 		sample("namespace", "batch", "workload", "nightly-29900000", "workload_type", "job"),
 		sample("namespace", "arc", "workload", "repo-a-runner-x9z2m", "workload_type", "EphemeralRunner"),
 	})
@@ -718,7 +829,7 @@ func TestScopeDividesByWhatAnswered(t *testing.T) {
 	if got := strings.Join(names(out), " "); got != "web/cart:deployment web2/shop:deployment" {
 		t.Errorf("out: %s", got)
 	}
-	if got := strings.Join(names(out.Without([]Member{{Namespace: "web", Workload: "cart"}})), " "); got != "web2/shop:deployment" {
+	if got := strings.Join(names(out.Without([]Member{{Namespace: "web", Workload: "cart", Kind: "deployment"}})), " "); got != "web2/shop:deployment" {
 		t.Errorf("without: %s", got)
 	}
 	// Each member stays in the same part of a side as of the whole.
@@ -750,18 +861,19 @@ func TestSlicesDoubleBackToTheWindow(t *testing.T) {
 		t.Errorf("newest range %q", r)
 	}
 	scope := ScopeOf(map[string][]promapi.Sample{"cronjobs": {sample("namespace", "batch", "cronjob", "nightly")}})
-	if q := Seen(Slice{1, 2}, scope, Whole); q != `group by (namespace, workload, workload_type) (max_over_time(namespace_workload_pod:kube_pod_owner:relabel{namespace="batch", pod=~"nightly.*"}[2h] offset 1h))` {
+	cron := `namespace="batch", pod=~"nightly-[0-9]+(-[0-9]+)?-` + generated + `{5}"`
+	if q := Seen(Slice{1, 2}, scope, Whole); q != `group by (namespace, workload, workload_type) (max_over_time(namespace_workload_pod:kube_pod_owner:relabel{`+cron+`, workload=~"nightly-[0-9]+", workload_type=~"(?i)job"}[2h] offset 1h))` {
 		t.Errorf("seen: %s", q)
 	}
 	// Every selector of a last size takes the scope and the slice.
+	sel := regexp.MustCompile(`([a-zA-Z_:]+)` + selectorRe.String()[len(`([a-zA-Z_:][a-zA-Z0-9_:]*)`):] + `\[2h\] offset 1h`)
 	for name, expr := range Last(Slice{1, 2}, scope, Whole) {
-		sel := regexp.MustCompile(`([a-zA-Z_:]+)(\{[^}]*\})?\[2h\] offset 1h`)
 		uses := sel.FindAllStringSubmatch(expr, -1)
 		if len(uses) != 4 {
 			t.Errorf("%s reads %d slices: %s", name, len(uses), expr)
 		}
 		for _, u := range uses {
-			if !strings.Contains(u[2], `pod=~"nightly.*"`) {
+			if !strings.Contains(u[2], cron) {
 				t.Errorf("%s: %s lacks the scope", name, u[0])
 			}
 		}

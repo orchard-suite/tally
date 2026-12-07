@@ -150,6 +150,28 @@ func (p Part) On(s *Scope, label string) []string {
 	return ms
 }
 
+// Owners are the selectors of the pod-to-owner map for the part, each a
+// list of label matchers: one per kind of owner the scope's share holds,
+// each picking its pods by name and by owner, so a pod joins only to its
+// own workload. A nil scope is every pod's owner.
+func (p Part) Owners(s *Scope) [][]string {
+	var tail []string
+	if len(p.patterns) > 0 {
+		tail = []string{`pod=~"` + p.Regexp() + `"`}
+	}
+	if s == nil {
+		return [][]string{tail}
+	}
+	sels := s.owners(p)
+	if len(sels) == 0 {
+		return [][]string{{`pod=""`}}
+	}
+	for i := range sels {
+		sels[i] = append(sels[i], tail...)
+	}
+	return sels
+}
+
 // Empty says the part holds none of the scope's workloads, so it has
 // nothing to ask.
 func (p Part) Empty(s *Scope) bool { return s != nil && len(s.share(p)) == 0 }
