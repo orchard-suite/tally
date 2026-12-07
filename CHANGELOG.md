@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.18.0](https://github.com/orchard-suite/tally/compare/v1.17.0...v1.18.0) (2026-12-07)
+
+### Features
+
+* **tally:** choose which cost fields reach the catalog ([71cdbcb](https://github.com/orchard-suite/tally/commit/71cdbcbd21253ff46f7fc392cda8e9dedfefa812))
+
 ## [1.17.0](https://github.com/orchard-suite/tally/compare/v1.16.0...v1.17.0) (2026-12-07)
 
 ### Features
