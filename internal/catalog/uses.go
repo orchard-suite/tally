@@ -59,6 +59,34 @@ func (t Target) Keys(key string) bool {
 	return strings.HasPrefix(key, prefix) && len(key) > len(prefix)
 }
 
+// pluginOf names the installed plugin an entity's key is of: a plugin's
+// by its name; a skill's by a skill name the counts know
+// (<plugin>:<skill>), else by the longest plugin whose skills' keys start
+// the key, since a plugin's name may start another's.
+func (t Target) pluginOf(key string, installed map[string]int64, known map[string]bool) (string, bool) {
+	if !t.Skill() {
+		for plugin := range installed {
+			if key == t.KeyOf(plugin) {
+				return plugin, true
+			}
+		}
+		return "", false
+	}
+	for name := range known {
+		if plugin, _, ok := strings.Cut(name, ":"); ok && key == t.KeyOf(name) {
+			_, in := installed[plugin]
+			return plugin, in
+		}
+	}
+	best := ""
+	for plugin := range installed {
+		if strings.HasPrefix(key, t.KeyOf(plugin+":")) && len(plugin) > len(best) {
+			best = plugin
+		}
+	}
+	return best, best != ""
+}
+
 // ParseTargets reads ORRERY_USES: blueprint=key template, comma separated.
 // A template names {plugin}, and a skill's also {skill}.
 func ParseTargets(s string) ([]Target, error) {
@@ -121,6 +149,13 @@ func installedWhat(t Target) string {
 // is written as zero, so a count never outlives its use.
 func UsesEntities(targets []Target, rows []agents.UseRow, installed map[string]int64, skillCosts, pluginCosts map[string]agents.SkillCost, existing map[string][]string, at time.Time) []orrery.Entity {
 	plugins, skills := agents.Plugins(rows), agents.Skills(rows)
+	known := map[string]bool{}
+	for name := range skills {
+		known[name] = true
+	}
+	for name := range skillCosts {
+		known[name] = true
+	}
 	updated := at.UTC().Format(time.RFC3339)
 	var out []orrery.Entity
 	for _, t := range targets {
@@ -142,10 +177,8 @@ func UsesEntities(targets []Target, rows []agents.UseRow, installed map[string]i
 		// A plugin's key by its name; a skill's entities take their plugin's.
 		installedOn := map[string]int64{}
 		for _, key := range existing[t.Blueprint] {
-			for plugin, n := range installed {
-				if key == t.KeyOf(plugin) || (t.Skill() && strings.HasPrefix(key, t.KeyOf(plugin+":"))) {
-					installedOn[key] = n
-				}
+			if plugin, ok := t.pluginOf(key, installed, known); ok {
+				installedOn[key] = installed[plugin]
 			}
 		}
 		for _, key := range existing[t.Blueprint] {

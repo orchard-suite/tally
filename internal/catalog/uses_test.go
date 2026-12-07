@@ -31,6 +31,16 @@ func TestUsesEntitiesWriteEveryExistingEntityAndZeroForUnused(t *testing.T) {
 		"agent_plugin": {"claude-code/orrery", "claude-code/vantage", "copilot/t_x"},
 		"agent_skill":  {"claude-code/orrery/orrery-model", "claude-code/orrery/orrery-catalog"},
 	}
+	// A plugin a skill's key does not separate from another, by a template
+	// whose separator a plugin's name may hold: each skill takes its own
+	// plugin's installs, never its namesake's.
+	dashed, _ := ParseTargets("agent_skill=cc-{plugin}-{skill}")
+	for key, want := range map[string]int64{"cc-orr-x-lint": 4, "cc-orr-x-y": 9, "cc-orr-plan": 9} {
+		got := UsesEntities(dashed, nil, map[string]int64{"orr": 9, "orr-x": 4}, map[string]agents.SkillCost{"orr-x:lint": {ListingTokens: 10}, "orr:x-y": {ListingTokens: 10}}, nil, map[string][]string{"agent_skill": {key}}, time.Now())
+		if len(got) != 1 || got[0].Fields[InstalledField] != want {
+			t.Errorf("%s installed on %v, want %d", key, got, want)
+		}
+	}
 	got := map[string]map[string]any{}
 	installed := map[string]int64{"orrery": 3, "orr": 9, "elsewhere": 1}
 	skillCosts := map[string]agents.SkillCost{"orrery:orrery-model": {DrivenCost: 1.234, ListingCost: 0.5, ListingTokens: 170}, "report": {DrivenCost: 9}}
