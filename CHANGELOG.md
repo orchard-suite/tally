@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.18.3](https://github.com/orchard-suite/tally/compare/v1.18.2...v1.18.3) (2026-12-07)
+
+### Bug Fixes
+
+* **tally:** size the rest around a refused workload ([2ceae04](https://github.com/orchard-suite/tally/commit/2ceae0486ed0960569fd16758918df27b31d4c2b))
+
 ## [1.18.2](https://github.com/orchard-suite/tally/compare/v1.18.1...v1.18.2) (2026-12-07)
 
 ### Bug Fixes
