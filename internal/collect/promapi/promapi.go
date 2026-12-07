@@ -4,10 +4,12 @@ package promapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -101,9 +103,40 @@ func (c *Client) get(ctx context.Context, path string, form url.Values) ([]byte,
 		return nil, err
 	}
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("prometheus %s: %s: %s", path, res.Status, firstLine(raw))
+		return nil, &Error{Path: path, Status: res.StatusCode, Text: res.Status, Message: firstLine(raw)}
 	}
 	return raw, nil
+}
+
+// Error is an answer other than 200.
+type Error struct {
+	Path    string
+	Status  int
+	Text    string
+	Message string
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("prometheus %s: %s: %s", e.Path, e.Text, e.Message)
+}
+
+// tooLarge is how a Prometheus, or a store that answers like one, says a
+// query reads more than it allows: its cost, its samples, or its series.
+var tooLarge = regexp.MustCompile(`(?i)query cost|exceeds max limit|too many samples|maximum number of (series|chunks|samples)`)
+
+// TooLarge says Prometheus refused a query for how much it reads. The same
+// question over fewer series passes. A plain rate limit is no such
+// refusal: asking more queries would only make it worse.
+func TooLarge(err error) bool {
+	var e *Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	switch e.Status {
+	case http.StatusUnprocessableEntity, http.StatusTooManyRequests, http.StatusBadRequest:
+		return tooLarge.MatchString(e.Message)
+	}
+	return false
 }
 
 type envelope struct {

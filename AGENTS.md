@@ -261,6 +261,11 @@ or judged. Tests that
   or a single run. Memory is sized to its peak and CPU to its p95; trouble
   (kills, a limit's grip) outranks every size. Advice is a size a manifest
   can hold: floored, rounded, and never a request over its limit.
+- A query over every pod (or Job) a window saw belongs in
+  `kubernetes.Parted`, where every selector of a pod's series takes the
+  part (`Part.On`), so a Prometheus with a query cost limit can be asked
+  it in parts (`kubernetes.Ask`, on `promapi.TooLarge`). Parts merge only
+  by max and sum; a question about now stays in `kubernetes.Queries`.
 - A new upstream that is paid or rate-limited counts every request through
   `Instruments.Upstream` with `ok`, `refused`, or `failed`.
 - Every shaping function is pure and tested on a fixture under `testdata/`.

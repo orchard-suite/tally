@@ -36,3 +36,30 @@ func TestWithTokenFailureAsksNothing(t *testing.T) {
 		t.Fatal("asked Prometheus without a token")
 	}
 }
+
+func TestTooLargeKnowsACostRefusalFromARateLimit(t *testing.T) {
+	cases := []struct {
+		status int
+		body   string
+		want   bool
+	}{
+		{http.StatusTooManyRequests, `{"status":"error","error":"Request failed because Query cost=172153 exceeds max limit=15000 for GetRawTimeSeriesData manager."}`, true},
+		{http.StatusUnprocessableEntity, `{"status":"error","errorType":"execution","error":"query processing would load too many samples into memory in query execution"}`, true},
+		{http.StatusTooManyRequests, `{"status":"error","error":"Too many requests, retry later"}`, false},
+		{http.StatusInternalServerError, `{"status":"error","error":"query cost unknown"}`, false},
+	}
+	for _, c := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(c.status)
+			_, _ = w.Write([]byte(c.body))
+		}))
+		_, err := New(srv.URL).Query(context.Background(), "up")
+		srv.Close()
+		if err == nil || TooLarge(err) != c.want {
+			t.Errorf("%d %s: TooLarge = %v, want %v (%v)", c.status, c.body, TooLarge(err), c.want, err)
+		}
+	}
+	if TooLarge(errors.New("query cost")) {
+		t.Error("an error that is no answer is not a refusal")
+	}
+}

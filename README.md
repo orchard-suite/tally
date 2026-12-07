@@ -581,6 +581,22 @@ half by memory, the split that prices namespaces. Workloads in a
 `K8S_MANAGED` namespace (`kube-system,aks-*`) and static pods are judged
 but kept apart: the platform sizes them.
 
+A size is the one a workload's running pods have now. A workload with
+none running, such as a CronJob between runs, takes the largest last size
+its pods had in the window; the two are separate queries, so they never
+mix.
+
+A cluster that starts a pod for every CI job can see tens of thousands
+of pods in a week. A Prometheus with a query cost limit, such as an Azure
+Monitor workspace, refuses a query over all of them. Tally then asks the
+refused query again in parts: four shares of the pods by the last
+character of their names, then by the one before it, down to five
+characters. Each pod sits whole in one part, so its p95 and peak still
+cover the whole window, and the parts' answers fold together by the same
+max and sum that fold a workload's pods. Tally keeps each query's parts
+for the next round, logs `query asked in parts` when they grow, and
+counts each refusal as `refused` in `tally.upstream.requests`.
+
 The list holds more than workloads:
 
 - `machines`: a server's own size. CPU is judged at p95 and memory at its

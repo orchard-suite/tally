@@ -246,10 +246,6 @@ const (
 	owner = `namespace_workload_pod:kube_pod_owner:relabel`
 	keys  = `namespace, workload, workload_type, container`
 	join  = ` * on (namespace, pod) group_left (workload, workload_type) `
-	// mains drops an init container that runs to completion before the
-	// others; a sidecar stays. Use needs no such filter: the shaping drops
-	// a container with no use or size of its own.
-	mains = ` unless on (namespace, pod, container) kube_pod_init_container_info{restart_policy!="Always"}`
 )
 
 // Resources is what a pod's containers ask for (kind requests) or may use
@@ -266,44 +262,86 @@ func Resources(kind, sel, resource string) string {
 	return fmt.Sprintf(`(kube_pod_container_resource_%[1]s{%[2]s} or (kube_pod_init_container_resource_%[1]s{%[2]s} and on (namespace, pod, container) kube_pod_init_container_info{restart_policy="Always"}))`, kind, sel)
 }
 
-// Queries are the round's questions. Use is each pod's own over the
-// window, and a workload takes its busiest pod's, so a size is one pod's.
-// A size is the one its running pods have, or for a workload with none
-// running, such as a CronJob between runs, the last one its pods had.
+// Queries are the round's questions about now: they read each series at
+// one instant, so they are always asked whole. A size here is the one the
+// running pods have; Parted asks the last one a workload's pods had.
 func Queries(window string) map[string]string {
-	owners := fmt.Sprintf(`max_over_time(%s[%s])`, owner, window)
+	now := func(kind, resource string) string {
+		return `max by (` + keys + `) (` + Resources(kind, "", resource) + join + owner + `)`
+	}
+	return map[string]string{
+		"cpu_request":    now("requests", "cpu"),
+		"memory_request": now("requests", "memory"),
+		"cpu_limit":      now("limits", "cpu"),
+		"memory_limit":   now("limits", "memory"),
+		"pods":           `count by (namespace, workload, workload_type) (` + owner + ` * on (namespace, pod) group_left () (max by (namespace, pod) (kube_pod_status_phase{phase=~"Running|Pending"}) == 1))`,
+		"cronjobs":       `group by (namespace, cronjob) (kube_cronjob_info)`,
+		"allocatable":    `sum by (resource) (kube_node_status_allocatable{resource=~"cpu|memory"})`,
+	}
+}
+
+// Parted are the round's questions over the window, about every pod (or
+// Job) the window saw, in one part of them. Asked in the whole they are
+// the plain questions; a cluster that starts a pod for every CI job has
+// so many that a Prometheus with a query cost limit refuses them, and
+// they are asked in parts (Part). Every selector of a pod's series takes
+// the part, so a pod's use and its owner stay together.
+//
+// Use is each pod's own over the window, and a workload takes its busiest
+// pod's, so a size is one pod's. A last size (*_last) is the largest last
+// size the workload's pods had, for a workload with none running, such as
+// a CronJob between runs.
+func Parted(window string, p Part) map[string]string {
+	pod := p.On("pod")
+	owners := fmt.Sprintf(`max_over_time(%s[%s])`, series(owner, pod), window)
 	// use applies fn, such as max_over_time(, to each pod's series.
 	use := func(fn, metric string) string {
-		return fmt.Sprintf(`max by (`+keys+`) (%s%s[%s])`+join+`%s)`, fn, metric, window, owners)
+		return fmt.Sprintf(`max by (`+keys+`) (%s%s[%s])`+join+`%s)`, fn, series(metric, pod), window, owners)
 	}
 	last := func(kind, resource string) string {
-		return fmt.Sprintf(`(last_over_time(kube_pod_container_resource_%[1]s{resource="%[2]s"}[%[3]s]) or (last_over_time(kube_pod_init_container_resource_%[1]s{resource="%[2]s"}[%[3]s]) and on (namespace, pod, container) last_over_time(kube_pod_init_container_info{restart_policy="Always"}[%[3]s])))`, kind, resource, window)
+		r := `resource="` + resource + `"`
+		return fmt.Sprintf(`max by (`+keys+`) ((last_over_time(%[1]s[%[4]s]) or (last_over_time(%[2]s[%[4]s]) and on (namespace, pod, container) last_over_time(%[3]s[%[4]s])))`+join+`%[5]s)`,
+			series("kube_pod_container_resource_"+kind, r, pod),
+			series("kube_pod_init_container_resource_"+kind, r, pod),
+			series("kube_pod_init_container_info", `restart_policy="Always"`, pod),
+			window, owners)
 	}
-	size := func(kind, resource string) string {
-		return `max by (` + keys + `) (` + Resources(kind, "", resource) + join + owner + `) or max by (` + keys + `) (` + last(kind, resource) + join + owners + `)`
-	}
+	// sum drops an init container that runs to completion before the
+	// others; a sidecar stays. Use needs no such filter: the shaping drops
+	// a container with no use or size of its own.
 	sum := func(metric string) string {
-		return fmt.Sprintf(`sum by (`+keys+`) (((%s)`+mains+`)`+join+`%s)`, metric, owners)
+		return fmt.Sprintf(`sum by (`+keys+`) (((%s) unless on (namespace, pod, container) %s)`+join+`%s)`, metric, series("kube_pod_init_container_info", `restart_policy!="Always"`, pod), owners)
 	}
 	cpu := `node_namespace_pod_container:container_cpu_usage_seconds_total:sum_irate`
 	memory := `node_namespace_pod_container:container_memory_working_set_bytes`
 	return map[string]string{
-		"cpu_p95":        use("quantile_over_time(0.95, ", cpu),
-		"cpu_peak":       use("max_over_time(", cpu),
-		"memory_p95":     use("quantile_over_time(0.95, ", memory),
-		"memory_peak":    use("max_over_time(", memory),
-		"cpu_request":    size("requests", "cpu"),
-		"memory_request": size("requests", "memory"),
-		"cpu_limit":      size("limits", "cpu"),
-		"memory_limit":   size("limits", "memory"),
-		"memory_kills":   sum(fmt.Sprintf(`increase(kube_pod_container_status_restarts_total[%[1]s]) and on (namespace, pod, container) (max_over_time(kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}[%[1]s]) == 1)`, window)),
-		"cpu_periods":    sum(fmt.Sprintf(`increase(container_cpu_cfs_periods_total{container!=""}[%s])`, window)),
-		"cpu_throttled":  sum(fmt.Sprintf(`increase(container_cpu_cfs_throttled_periods_total{container!=""}[%s])`, window)),
-		"pods":           `count by (namespace, workload, workload_type) (` + owner + ` * on (namespace, pod) group_left () (max by (namespace, pod) (kube_pod_status_phase{phase=~"Running|Pending"}) == 1))`,
-		"cronjobs":       `group by (namespace, cronjob) (kube_cronjob_info)`,
-		"job_owners":     fmt.Sprintf(`group by (namespace, job_name, owner_name) (max_over_time(kube_job_owner{owner_kind="CronJob"}[%s]))`, window),
-		"allocatable":    `sum by (resource) (kube_node_status_allocatable{resource=~"cpu|memory"})`,
+		"cpu_p95":             use("quantile_over_time(0.95, ", cpu),
+		"cpu_peak":            use("max_over_time(", cpu),
+		"memory_p95":          use("quantile_over_time(0.95, ", memory),
+		"memory_peak":         use("max_over_time(", memory),
+		"cpu_request_last":    last("requests", "cpu"),
+		"memory_request_last": last("requests", "memory"),
+		"cpu_limit_last":      last("limits", "cpu"),
+		"memory_limit_last":   last("limits", "memory"),
+		"memory_kills":        sum(fmt.Sprintf(`increase(%[1]s[%[3]s]) and on (namespace, pod, container) (max_over_time(%[2]s[%[3]s]) == 1)`, series("kube_pod_container_status_restarts_total", pod), series("kube_pod_container_status_last_terminated_reason", `reason="OOMKilled"`, pod), window)),
+		"cpu_periods":         sum(fmt.Sprintf(`increase(%s[%s])`, series("container_cpu_cfs_periods_total", `container!=""`, pod), window)),
+		"cpu_throttled":       sum(fmt.Sprintf(`increase(%s[%s])`, series("container_cpu_cfs_throttled_periods_total", `container!=""`, pod), window)),
+		"job_owners":          fmt.Sprintf(`group by (namespace, job_name, owner_name) (max_over_time(%s[%s]))`, series("kube_job_owner", `owner_kind="CronJob"`, p.On("job_name")), window),
 	}
+}
+
+// series is a metric's selector with the matchers that are not empty.
+func series(metric string, matchers ...string) string {
+	var ms []string
+	for _, m := range matchers {
+		if m != "" {
+			ms = append(ms, m)
+		}
+	}
+	if len(ms) == 0 {
+		return metric
+	}
+	return metric + "{" + strings.Join(ms, ", ") + "}"
 }
 
 // Kinds of owner the shaping names itself.
@@ -353,9 +391,13 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string) ([]
 			pods[key{s.Labels["namespace"], kind, name}] += int(s.Value)
 		}
 	}
+	// A cell keeps a size the running pods have apart from the last one
+	// the window saw: the running pods' wins.
 	type cell struct {
 		Measure
-		periods float64
+		periods                float64
+		nowRequest, nowLimit   bool
+		lastRequest, lastLimit float64
 	}
 	byKey := map[key]map[string]*[2]cell{}
 	for name, samples := range answers {
@@ -387,9 +429,13 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string) ([]
 			case "cpu_peak":
 				cpu.Peak = math.Max(cpu.Peak, s.Value)
 			case "cpu_request":
-				cpu.Request = math.Max(cpu.Request, s.Value)
+				cpu.Request, cpu.nowRequest = math.Max(cpu.Request, s.Value), true
 			case "cpu_limit":
-				cpu.Limit = math.Max(cpu.Limit, s.Value)
+				cpu.Limit, cpu.nowLimit = math.Max(cpu.Limit, s.Value), true
+			case "cpu_request_last":
+				cpu.lastRequest = math.Max(cpu.lastRequest, s.Value)
+			case "cpu_limit_last":
+				cpu.lastLimit = math.Max(cpu.lastLimit, s.Value)
 			case "cpu_periods":
 				cpu.periods += s.Value
 			case "cpu_throttled":
@@ -399,9 +445,13 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string) ([]
 			case "memory_peak":
 				mem.Peak = math.Max(mem.Peak, s.Value)
 			case "memory_request":
-				mem.Request = math.Max(mem.Request, s.Value)
+				mem.Request, mem.nowRequest = math.Max(mem.Request, s.Value), true
 			case "memory_limit":
-				mem.Limit = math.Max(mem.Limit, s.Value)
+				mem.Limit, mem.nowLimit = math.Max(mem.Limit, s.Value), true
+			case "memory_request_last":
+				mem.lastRequest = math.Max(mem.lastRequest, s.Value)
+			case "memory_limit_last":
+				mem.lastLimit = math.Max(mem.lastLimit, s.Value)
 			case "memory_kills":
 				mem.Kills += s.Value
 			}
@@ -416,6 +466,14 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string) ([]
 		}
 		w := Workload{Namespace: k.ns, Workload: k.name, Kind: k.kind, Pods: n, Managed: k.kind == StaticPod || matches(managed, k.ns)}
 		for name, c := range cs {
+			for i := range c {
+				if !c[i].nowRequest {
+					c[i].Request = c[i].lastRequest
+				}
+				if !c[i].nowLimit {
+					c[i].Limit = c[i].lastLimit
+				}
+			}
 			if c[0].P95 == 0 && c[0].Peak == 0 && c[0].Request == 0 && c[1].Peak == 0 && c[1].Request == 0 {
 				continue
 			}
@@ -472,6 +530,8 @@ type Collector struct {
 	log      *slog.Logger
 	inst     *collect.Instruments
 	latest   atomic.Pointer[Snapshot]
+	// plans are the parts each window query needed in the last round.
+	plans map[string][]Part
 }
 
 // FromEnv builds the collector, or nil when PROMETHEUS_URL is unset.
@@ -533,7 +593,8 @@ func (c *Collector) Run(ctx context.Context, done func(ok bool)) error {
 	return collect.Every(ctx, c.Name(), c.interval, c.log, done, c.round)
 }
 
-// Round reads every query once and keeps the result.
+// Round reads every query once and keeps the result. A window query is
+// asked in the parts the last round needed for it.
 func (c *Collector) round(ctx context.Context) error {
 	answers := map[string][]promapi.Sample{}
 	for name, expr := range Queries(c.window) {
@@ -545,6 +606,35 @@ func (c *Collector) round(ctx context.Context) error {
 		c.inst.Upstream(ctx, "prometheus", collect.OK)
 		answers[name] = samples
 	}
+	if c.plans == nil {
+		c.plans = map[string][]Part{}
+	}
+	for name := range Parted(c.window, Whole) {
+		plan := c.plans[name]
+		if plan == nil {
+			plan = []Part{Whole}
+		}
+		samples, plan, err := Ask(ctx, func(ctx context.Context, p Part) ([]promapi.Sample, error) {
+			samples, err := c.prom.Query(ctx, Parted(c.window, p)[name])
+			switch {
+			case err == nil:
+				c.inst.Upstream(ctx, "prometheus", collect.OK)
+			case promapi.TooLarge(err):
+				c.inst.Upstream(ctx, "prometheus", collect.Refused)
+			default:
+				c.inst.Upstream(ctx, "prometheus", collect.Failed)
+			}
+			return samples, err
+		}, plan)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		if len(plan) != len(c.plans[name]) && len(plan) > 1 {
+			c.log.InfoContext(ctx, "query asked in parts", "query", name, "parts", len(plan), "depth", plan[len(plan)-1].Depth())
+		}
+		c.plans[name] = plan
+		answers[name] = samples
+	}
 	workloads, room := Shape(answers, c.rule, c.managed)
 	if len(workloads) == 0 {
 		return fmt.Errorf("no workload has requests or use; the Prometheus lacks the Kubernetes recording rules (%s)", owner)
@@ -553,6 +643,32 @@ func (c *Collector) round(ctx context.Context) error {
 	c.latest.Store(snap)
 	c.log.InfoContext(ctx, "workloads measured", "workloads", len(snap.Workloads), "window", c.window)
 	return nil
+}
+
+// Ask asks a question in each part of plan, and asks a part Prometheus
+// refuses as too large again in its Split, down to MaxDepth. It returns
+// every part's samples, which Shape merges, and the parts that answered,
+// the plan for the next round. A plan only grows: a cluster that churns
+// less asks a few more small queries than it needs.
+func Ask(ctx context.Context, ask func(context.Context, Part) ([]promapi.Sample, error), plan []Part) ([]promapi.Sample, []Part, error) {
+	var out []promapi.Sample
+	var done []Part
+	todo := append([]Part(nil), plan...)
+	for len(todo) > 0 {
+		p := todo[0]
+		todo = todo[1:]
+		samples, err := ask(ctx, p)
+		if err != nil {
+			if promapi.TooLarge(err) && p.Depth() < MaxDepth {
+				todo = append(p.Split(), todo...)
+				continue
+			}
+			return nil, nil, fmt.Errorf("part %s: %w", p, err)
+		}
+		out = append(out, samples...)
+		done = append(done, p)
+	}
+	return out, done, nil
 }
 
 // register exports the last round as gauges, read at each export, by

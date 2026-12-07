@@ -1,9 +1,11 @@
 package kubernetes
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -184,7 +186,7 @@ func TestRankPutsRiskFirst(t *testing.T) {
 }
 
 func TestQueriesTakeTheBusiestPodOfEachWorkload(t *testing.T) {
-	q := Queries("7d")
+	q := Parted("7d", Whole)
 	want := `max by (namespace, workload, workload_type, container) (quantile_over_time(0.95, node_namespace_pod_container:container_cpu_usage_seconds_total:sum_irate[7d]) * on (namespace, pod) group_left (workload, workload_type) max_over_time(namespace_workload_pod:kube_pod_owner:relabel[7d]))`
 	if q["cpu_p95"] != want {
 		t.Errorf("cpu_p95 =\n%s\nwant\n%s", q["cpu_p95"], want)
@@ -193,10 +195,196 @@ func TestQueriesTakeTheBusiestPodOfEachWorkload(t *testing.T) {
 	if !strings.Contains(q["memory_kills"], `max_over_time(namespace_workload_pod:kube_pod_owner:relabel[7d])`) {
 		t.Errorf("memory_kills joins the window's owners: %s", q["memory_kills"])
 	}
-	// A size is the running pods' own, or else the last the window saw.
-	if !strings.Contains(q["memory_request"], `group_left (workload, workload_type) namespace_workload_pod:kube_pod_owner:relabel) or max by`) ||
-		!strings.Contains(q["memory_request"], `last_over_time(kube_pod_container_resource_requests{resource="memory"}[7d])`) {
-		t.Errorf("memory_request: %s", q["memory_request"])
+	// The last size the window saw is its own question, apart from now's.
+	if !strings.Contains(q["memory_request_last"], `last_over_time(kube_pod_container_resource_requests{resource="memory"}[7d])`) {
+		t.Errorf("memory_request_last: %s", q["memory_request_last"])
+	}
+	now := Queries("7d")
+	if want := `max by (namespace, workload, workload_type, container) (` + Resources("requests", "", "memory") + ` * on (namespace, pod) group_left (workload, workload_type) namespace_workload_pod:kube_pod_owner:relabel)`; now["memory_request"] != want {
+		t.Errorf("memory_request =\n%s\nwant\n%s", now["memory_request"], want)
+	}
+	// Questions about now read one instant: none has a range, so none is
+	// ever too large to ask whole.
+	for name, expr := range now {
+		if strings.Contains(expr, "[") && !strings.Contains(expr, "~") {
+			t.Errorf("%s reads a range: %s", name, expr)
+		}
+	}
+	for name := range now {
+		if _, ok := q[name]; ok {
+			t.Errorf("%s is asked both whole and in parts", name)
+		}
+	}
+}
+
+// In a part, every selector of a pod's series takes the part, so a pod's
+// use and its owner stay together; a Job's owner takes it by its name.
+func TestAPartPicksEverySeriesOfItsPods(t *testing.T) {
+	p := Whole.Split()[1]
+	m := p.On("pod")
+	sel := regexp.MustCompile(`([a-zA-Z_:]+)(\{[^}]*\})?\[7d\]`)
+	infos := regexp.MustCompile(`kube_pod_init_container_info\{[^}]*\}`)
+	for name, expr := range Parted("7d", p) {
+		uses := sel.FindAllStringSubmatch(expr, -1)
+		if len(uses) == 0 {
+			t.Errorf("%s reads no window: %s", name, expr)
+		}
+		label := m
+		if name == "job_owners" {
+			label = p.On("job_name")
+		}
+		for _, u := range uses {
+			if !strings.Contains(u[2], label) {
+				t.Errorf("%s: %s lacks %s", name, u[0], label)
+			}
+		}
+		for _, info := range infos.FindAllString(expr, -1) {
+			if !strings.Contains(info, m) {
+				t.Errorf("%s: %s lacks %s", name, info, m)
+			}
+		}
+	}
+}
+
+// Every name, of any length or character, falls in exactly one part of a
+// split, at every depth.
+func TestPartsCoverEveryNameOnce(t *testing.T) {
+	names := []string{"a", "z", "0", "ab", "a-", "a.b", "-", "web-7d9f8c6b5-x2k4q", "runner-abc123-project-42-concurrent-0-zz9xk", "postgres-0", "postgres-1", "kube-proxy-node1", "nightly-29900000-8hq7m", "UPPER", "x_y"}
+	for c := 0; c < 200; c++ {
+		const gen = "bcdfghjklmnpqrstvwxz2456789"
+		var b strings.Builder
+		b.WriteString("job-")
+		for i := 0; i < 5; i++ {
+			b.WriteByte(gen[(c*7+i*13+c*i)%len(gen)])
+		}
+		names = append(names, b.String())
+	}
+	leaves := []Part{Whole}
+	for depth := 1; depth <= 3; depth++ {
+		var next []Part
+		for _, p := range leaves {
+			next = append(next, p.Split()...)
+		}
+		leaves = next
+		if len(leaves) != pow(Fanout, depth) {
+			t.Fatalf("depth %d: %d parts", depth, len(leaves))
+		}
+		res := make([]*regexp.Regexp, len(leaves))
+		for i, p := range leaves {
+			if p.Depth() != depth {
+				t.Fatalf("part %s has depth %d, want %d", p, p.Depth(), depth)
+			}
+			res[i] = regexp.MustCompile(`^(?:` + p.Regexp() + `)$`)
+		}
+		counts := make([]int, len(leaves))
+		for _, n := range names {
+			hit := 0
+			for i, re := range res {
+				if re.MatchString(n) {
+					hit++
+					counts[i]++
+				}
+			}
+			if hit != 1 {
+				t.Errorf("depth %d: %q is in %d parts", depth, n, hit)
+			}
+		}
+		if depth == 1 {
+			for i, n := range counts {
+				if n < 30 {
+					t.Errorf("part %s holds %d of %d names; generated names should spread", leaves[i], n, len(names))
+				}
+			}
+		}
+	}
+	if Whole.On("pod") != "" || Whole.String() != "whole" {
+		t.Error("the whole picks nothing")
+	}
+}
+
+func pow(a, b int) int {
+	n := 1
+	for ; b > 0; b-- {
+		n *= a
+	}
+	return n
+}
+
+func costRefusal() error {
+	return &promapi.Error{Path: "/api/v1/query", Status: 429, Text: "429 Too Many Requests", Message: "Request failed because Query cost=172153 exceeds max limit=15000"}
+}
+
+// A refused part is asked again in its split, and the parts that answered
+// are the next round's plan, so it asks nothing refused again.
+func TestAskSplitsARefusedPartAndKeepsThePlan(t *testing.T) {
+	var asked, refused int
+	ask := func(_ context.Context, p Part) ([]promapi.Sample, error) {
+		asked++
+		if p.Depth() < 2 {
+			refused++
+			return nil, costRefusal()
+		}
+		return []promapi.Sample{{Labels: map[string]string{"part": p.String()}, Value: 1}}, nil
+	}
+	samples, plan, err := Ask(context.Background(), ask, []Part{Whole})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan) != Fanout*Fanout || len(samples) != Fanout*Fanout || refused != 1+Fanout {
+		t.Fatalf("plan %d, samples %d, refused %d", len(plan), len(samples), refused)
+	}
+	asked, refused = 0, 0
+	if _, again, err := Ask(context.Background(), ask, plan); err != nil || refused != 0 || asked != len(plan) || len(again) != len(plan) {
+		t.Fatalf("the kept plan: asked %d, refused %d, err %v", asked, refused, err)
+	}
+	// Any other failure fails the round, and so does a part too deep to split.
+	if _, _, err := Ask(context.Background(), func(context.Context, Part) ([]promapi.Sample, error) {
+		return nil, &promapi.Error{Status: 429, Message: "Too many requests"}
+	}, []Part{Whole}); err == nil {
+		t.Error("a rate limit is no reason to split")
+	}
+	asked = 0
+	if _, _, err := Ask(context.Background(), func(context.Context, Part) ([]promapi.Sample, error) {
+		asked++
+		return nil, costRefusal()
+	}, []Part{Whole}); err == nil || !promapi.TooLarge(err) || asked > 1+Fanout*MaxDepth {
+		t.Errorf("past MaxDepth: asked %d, err %v", asked, err)
+	}
+}
+
+// The parts' answers merge as the whole's would: a workload takes its
+// busiest pod's use and size in any part, adds its periods across parts,
+// and a size its running pods have wins over a larger last one.
+func TestShapeMergesTheParts(t *testing.T) {
+	w := func(ns, wl, kind, ct string, v float64) promapi.Sample {
+		return promapi.Sample{Labels: map[string]string{"namespace": ns, "workload": wl, "workload_type": kind, "container": ct}, Value: v}
+	}
+	answers := map[string][]promapi.Sample{
+		"pods": {{Labels: map[string]string{"namespace": "web", "workload": "shop", "workload_type": "deployment"}, Value: 1}},
+		// Two parts, each with one run of a runner set and the shop.
+		"cpu_p95":       {w("ci", "repo-a-runner-b4k7q", "EphemeralRunner", "runner", 0.4), w("web", "shop", "deployment", "app", 0.2), w("ci", "repo-a-runner-x9z2m", "EphemeralRunner", "runner", 1.1), w("web", "shop", "deployment", "app", 0.3)},
+		"memory_peak":   {w("ci", "repo-a-runner-b4k7q", "EphemeralRunner", "runner", 900*mi), w("ci", "repo-a-runner-x9z2m", "EphemeralRunner", "runner", 300*mi)},
+		"cpu_periods":   {w("web", "shop", "deployment", "app", 600), w("web", "shop", "deployment", "app", 400)},
+		"cpu_throttled": {w("web", "shop", "deployment", "app", 300), w("web", "shop", "deployment", "app", 200)},
+		// The shop runs at 0.25 now; an old pod asked for 1.
+		"cpu_request":      {w("web", "shop", "deployment", "app", 0.25)},
+		"cpu_request_last": {w("web", "shop", "deployment", "app", 1), w("web", "shop", "deployment", "app", 0.25), w("ci", "repo-a-runner-b4k7q", "EphemeralRunner", "runner", 2), w("ci", "repo-a-runner-x9z2m", "EphemeralRunner", "runner", 3)},
+		"cpu_limit_last":   {w("web", "shop", "deployment", "app", 2)},
+	}
+	got, _ := Shape(answers, DefaultRule, nil)
+	by := map[string]Container{}
+	for _, wl := range got {
+		by[wl.Workload] = wl.Containers[0]
+	}
+	if r := by["repo-a-runner"]; r.CPU.P95 != 1.1 || r.Memory.Peak != 900*mi || r.CPU.Request != 3 {
+		t.Errorf("runner set: %+v", r)
+	}
+	shop := by["shop"]
+	if shop.CPU.P95 != 0.3 || shop.CPU.Request != 0.25 || !near(shop.CPU.Throttled, 0.5) {
+		t.Errorf("shop: %+v", shop)
+	}
+	if shop.CPU.Limit != 2 {
+		t.Errorf("a size with none now takes the last one: %+v", shop.CPU)
 	}
 }
 
