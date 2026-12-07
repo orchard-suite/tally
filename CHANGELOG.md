@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.16.0](https://github.com/orchard-suite/tally/compare/v1.15.0...v1.16.0) (2026-12-07)
+
+### Features
+
+* **tally:** forecast each scope's month-end cost ([99de15d](https://github.com/orchard-suite/tally/commit/99de15d5ac7c7895a8d7bc8958f7a4a0eb3dfb0d))
+
 ## [1.15.0](https://github.com/orchard-suite/tally/compare/v1.14.0...v1.15.0) (2026-12-07)
 
 ### Features
