@@ -425,6 +425,22 @@ effective cost, this month's forecast beside them
 `cost_forecast_high_cents`), and `cost_updated`, written in enrich mode in
 the scope `tally-cost`.
 
+An explanation (Orchard decision 1014) is a difference with each new,
+gone, or moved line set beside its evidence: the changes the change
+record holds for the line's thing, the group that holds it, and its
+account, in either period, read from Annals (`ANNALS_URL`, `ANNALS_TOKEN`,
+a reader token, so a person is a ref) by the entities they touched; the
+commitments that started or ended on it; the activity logs the catalog
+says read the writes to its thing; and the open right-sizing advice on
+its resource. A stated `costs` effect is set beside its subject's cost
+over the whole month before the change against the first whole month
+after it. Each line takes one state, in this order: committed, priced
+(its price moved and its quantity held), matched, unexplained (its thing
+is watched and nothing touched it), or blind (nobody reads the writes to
+its thing, the catalog does not hold it, or Tally reads no change
+record). Blind is never unexplained. Tally names the evidence and judges
+nothing.
+
 A forecast (Orchard decision 1015) is a scope's effective cost to the end
 of a month, from its daily rows: what is charged so far, the recurring
 charges billed last month and not yet this month, and usage at its run
@@ -447,6 +463,7 @@ person and on the API port to a cost token (`COST_TOKENS`,
 | A scope's cost each day of a month, by service, group, resource, or meter | `GET /v1/cost/days?scope=&month=&by=` | `cost_days` |
 | A scope's cost forecast to the month's end, with its range, each line's part, and the catalog's budget beside it | `GET /v1/cost/forecast?scope=&month=&by=` | `cost_forecast` |
 | What moved between two periods, each line split into price and quantity and marked new, gone, moved, or held | `GET /v1/cost/diff?scope=&before=&after=&by=&cost=` | `cost_diff` |
+| Why each moved line moved, with the changes to its thing and one state | `GET /v1/cost/explain?scope=&before=&after=&by=&cost=&limit=` | `cost_explain` |
 | Which months are final | `GET /v1/cost/months?account=` | `cost_months` |
 
 A scope is an account, a group, or a resource by the provider's id
@@ -460,7 +477,7 @@ unit price) x new quantity, and the rest is quantity; a meter in one
 period alone moved by quantity; a charge with no quantity moved by price;
 a coarser line sums its meters' parts. The board's Cloud section shows
 each account's forecast, and its last month against the month before, by
-service.
+service, each line with its state.
 
 ### Cost on the catalog
 
@@ -628,6 +645,7 @@ page's telemetry goes through `POST /api/telemetry` as the Faro app
 | `COST_INTERVAL`, `COST_KEEP_MONTHS` | `6h`, `13` | How often the ledger reads its clouds; how many whole months before this one it keeps, 13 or more |
 | `COST_BROKER`, `COST_BROKER_NAMESPACE`, `COST_BROKER_TOPIC` | off | `servicebus` sends `cost.period_closed` to that Service Bus topic as the Azure identity |
 | `COST_CATALOG_BLUEPRINTS`, `COST_CATALOG_FIELD` | off, `resource_id` | The catalog blueprints whose entities hold a provider id, and the field it is in |
+| `ANNALS_URL`, `ANNALS_TOKEN` | off | The change record an explanation reads, with a reader token |
 | `COST_BUDGET_FIELD` | `budget_month_cents` | The catalog field that holds an entity's monthly budget, in cents, read beside a forecast |
 | `COST_TOKENS` | empty | `name=<sha256 hex of its token>,...`: who may read the cost ledger on the API port and its MCP tools |
 | `K8S_WINDOW`, `K8S_HEADROOM`, `K8S_INTERVAL` | `7d`, `0.3`, `15m` | The window workloads' use is read over; the headroom above use a size keeps (servers too); how often the workloads are read |

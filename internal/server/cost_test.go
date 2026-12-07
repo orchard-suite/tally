@@ -18,6 +18,7 @@ import (
 
 	"github.com/orchard-suite/tally/internal/collect"
 	"github.com/orchard-suite/tally/internal/estate"
+	"github.com/orchard-suite/tally/internal/explain"
 	"github.com/orchard-suite/tally/internal/ledger"
 	"github.com/orchard-suite/tally/internal/ledger/ledgertest"
 )
@@ -142,6 +143,39 @@ func TestCostForecastSetsTheCatalogsBudgetBeside(t *testing.T) {
 	raw, _ := json.Marshal(call.StructuredContent)
 	if err := json.Unmarshal(raw, &f); err != nil || f.Month != "2026-12" || f.Ended || f.DaysLeft != 31 || f.Forecast != 15*31 || f.High <= f.Forecast {
 		t.Fatalf("this month, before any of its cost is in, at the last known rate: %s", raw)
+	}
+}
+
+func TestCostExplainAnswersByRouteAndTool(t *testing.T) {
+	s, token := costServer(t)
+	api := httptest.NewServer(s.API())
+	defer api.Close()
+	req, _ := http.NewRequest(http.MethodGet, api.URL+"/v1/cost/explain?scope="+costAcct, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("explain: %v %v", res.StatusCode, err)
+	}
+	var x explain.Explanation
+	if err := json.NewDecoder(res.Body).Decode(&x); err != nil {
+		t.Fatal(err)
+	}
+	if len(x.Lines) != 1 || x.Lines[0].Explained != explain.Priced || x.ChangesRead || x.States[explain.Priced] != 1 {
+		t.Fatalf("last month's one line moved by price alone: %+v", x)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: api.URL + "/mcp", HTTPClient: &http.Client{Transport: bearer{token}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	call, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "cost_explain", Arguments: map[string]any{"scope": "azure_subscription:sub-prod", "limit": 0}})
+	if err != nil || call.IsError {
+		t.Fatalf("cost_explain: %v %+v", err, call)
+	}
+	raw, _ := json.Marshal(call.StructuredContent)
+	if err := json.Unmarshal(raw, &x); err != nil || x.Scope != "azure_subscription:sub-prod" || len(x.Lines) != 1 {
+		t.Fatalf("explanation: %s", raw)
 	}
 }
 

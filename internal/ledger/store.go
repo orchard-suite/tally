@@ -380,6 +380,25 @@ func (s *Store) IDOf(ctx context.Context, entity string) (string, error) {
 	return id, err
 }
 
+// Accounts lists the accounts whose rows a scope's ids fall in.
+func (s *Store) Accounts(ctx context.Context, within Within) ([]string, error) {
+	rs, err := s.db.QueryContext(ctx, `SELECT DISTINCT sub_account_id FROM cost_rows
+WHERE sub_account_id = ANY($1) OR x_group_id = ANY($1) OR resource_id = ANY($1) ORDER BY sub_account_id`, []string(within))
+	if err != nil {
+		return nil, err
+	}
+	defer rs.Close()
+	var out []string
+	for rs.Next() {
+		var a string
+		if err := rs.Scan(&a); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rs.Err()
+}
+
 // Waiting is one saved event the broker has not taken yet.
 type Waiting struct {
 	ID   int64

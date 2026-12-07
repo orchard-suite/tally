@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/orchard-suite/tally/internal/costmcp"
@@ -50,7 +51,7 @@ func (s *Server) costReader(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) costMCP() http.Handler {
-	h := costmcp.Handler(s.cfg.Ledger, s.cfg.Version)
+	h := costmcp.Handler(s.cfg.Ledger, s.cfg.Explain, s.cfg.Version)
 	return s.costReader(h.ServeHTTP)
 }
 
@@ -132,6 +133,34 @@ func (s *Server) costDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, d)
+}
+
+// costExplain is GET /v1/cost/explain?scope=&before=&after=&by=&cost=&limit=:
+// what moved between two periods of a scope, and why each moved line
+// moved.
+func (s *Server) costExplain(w http.ResponseWriter, r *http.Request) {
+	if s.ledgerOff(w) {
+		return
+	}
+	q := r.URL.Query()
+	scope, before, after, by, basis, err := costmcp.ParseDiff(s.cfg.Ledger, q.Get("scope"), q.Get("before"), q.Get("after"), q.Get("by"), q.Get("cost"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	limit := costmcp.ExplainLimit
+	if v := q.Get("limit"); v != "" {
+		if limit, err = strconv.Atoi(v); err != nil || limit < 0 {
+			http.Error(w, "limit must be a whole number, 0 for every line", http.StatusBadRequest)
+			return
+		}
+	}
+	out, err := s.cfg.Explain.Explain(r.Context(), scope, before, after, by, basis, limit)
+	if err != nil {
+		s.costError(w, r, err)
+		return
+	}
+	writeJSON(w, out)
 }
 
 // costMonths is GET /v1/cost/months?account=: which months are final.

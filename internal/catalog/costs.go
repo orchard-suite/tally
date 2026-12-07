@@ -15,6 +15,7 @@ import (
 	"github.com/orchard-suite/platformkit/v3/orrery"
 
 	"github.com/orchard-suite/tally/internal/collect"
+	"github.com/orchard-suite/tally/internal/explain"
 	"github.com/orchard-suite/tally/internal/ledger"
 )
 
@@ -118,31 +119,61 @@ func (c *Costs) Program(ctx context.Context, key string) ([]string, error) {
 	return out, nil
 }
 
+// page is what tally reads of one entity: its fields and the activity
+// logs that read the writes to its kind of thing.
+type page struct {
+	Fields    map[string]json.RawMessage `json:"fields"`
+	WriteLogs []struct {
+		Source     string     `json:"source"`
+		LastReadAt *time.Time `json:"lastReadAt"`
+	} `json:"writeLogs"`
+}
+
+// entity reads one entity; found is false when the catalog does not hold
+// it.
+func (c *Costs) entity(ctx context.Context, entity string) (page, bool, error) {
+	var p page
+	blueprint, key, ok := strings.Cut(entity, ":")
+	if !ok {
+		return p, false, nil
+	}
+	err := c.reader.Call(ctx, "GET", "/v1/entities/"+url.PathEscape(blueprint)+"/"+url.PathEscape(key), nil, &p)
+	c.inst.Upstream(ctx, Upstream, outcome(err))
+	var status *orrery.APIError
+	if errors.As(err, &status) && status.Status == http.StatusNotFound {
+		return p, false, nil
+	}
+	return p, err == nil, err
+}
+
 // Budget reads an entity's monthly budget from the field COST_BUDGET_FIELD
 // names (budget_month_cents), a whole count of cents, in major units. An
 // entity the catalog does not hold, or one with no budget, has none.
 func (c *Costs) Budget(ctx context.Context, entity string) (string, float64, bool, error) {
-	blueprint, key, ok := strings.Cut(entity, ":")
-	if !ok {
-		return c.budget, 0, false, nil
-	}
-	var r struct {
-		Fields map[string]json.RawMessage `json:"fields"`
-	}
-	err := c.reader.Call(ctx, "GET", "/v1/entities/"+url.PathEscape(blueprint)+"/"+url.PathEscape(key), nil, &r)
-	c.inst.Upstream(ctx, Upstream, outcome(err))
-	var status *orrery.APIError
-	if errors.As(err, &status) && status.Status == http.StatusNotFound {
-		return c.budget, 0, false, nil
-	}
-	if err != nil {
+	p, found, err := c.entity(ctx, entity)
+	if err != nil || !found {
 		return c.budget, 0, false, err
 	}
 	var cents *float64
-	if json.Unmarshal(r.Fields[c.budget], &cents) != nil || cents == nil {
+	if json.Unmarshal(p.Fields[c.budget], &cents) != nil || cents == nil {
 		return c.budget, 0, false, nil
 	}
 	return c.budget, *cents / 100, true, nil
+}
+
+// Logs lists the activity logs the catalog says read the writes to an
+// entity's kind of thing, and when each last read. None, or an entity the
+// catalog does not hold, is unwatched: never unchanged.
+func (c *Costs) Logs(ctx context.Context, entity string) ([]explain.Log, error) {
+	p, found, err := c.entity(ctx, entity)
+	if err != nil || !found {
+		return nil, err
+	}
+	out := make([]explain.Log, 0, len(p.WriteLogs))
+	for _, l := range p.WriteLogs {
+		out = append(out, explain.Log{Source: l.Source, LastRead: l.LastReadAt})
+	}
+	return out, nil
 }
 
 // SummaryEntities shapes each account's summary and this month's

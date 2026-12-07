@@ -348,7 +348,7 @@
       var accounts = (r.months || []).map(function (m) { return m.account; }).filter(function (a) { if (seen[a]) return false; seen[a] = true; return true; });
       return Promise.all(accounts.map(function (a) {
         var q = encodeURIComponent(a);
-        return Promise.all([T.getJSON("/v1/cost/diff?by=service&scope=" + q), T.getJSON("/v1/cost/forecast?by=service&scope=" + q)]);
+        return Promise.all([T.getJSON("/v1/cost/explain?by=service&limit=0&scope=" + q), T.getJSON("/v1/cost/forecast?by=service&scope=" + q)]);
       }));
     }).then(function (pairs) {
       pairs.forEach(function (pair) {
@@ -365,7 +365,7 @@
           var parts = [];
           if (Math.abs(l.price_effect) >= 0.01) parts.push("price " + fmt.delta(l.price_effect));
           if (Math.abs(l.quantity_effect) >= 0.01) parts.push("use " + fmt.delta(l.quantity_effect));
-          return { name: l.service || "(none)", sub: l.state === "moved" ? parts.join(", ") : l.state, share: Math.abs(l.change) / most, value: fmt.delta(l.change), vsub: money(l.after) };
+          return { name: l.service || "(none)", sub: (l.state === "moved" ? parts.join(", ") : l.state) + (l.explained ? ", " + l.explained : ""), share: Math.abs(l.change) / most, value: fmt.delta(l.change), vsub: money(l.after) };
         }, function (rest) { return rest.length + " more, " + fmt.delta(sum(rest, function (l) { return l.change; })); });
       });
     }).catch(function (e) { if (e.status !== 404) T.error(e); });

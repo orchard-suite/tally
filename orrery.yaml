@@ -27,6 +27,7 @@ provides:
   spec: openapi.yaml
 consumes:
 - github/orchard-suite/orrery/catalog
+- github/orchard-suite/annals/cmd/annalsd/events
 - github/prometheus/prometheus/query
 # What tally lets people and agents do: product areas, and in each the
 # features, every one a named group of surfaces (Orchard decision 1011).
@@ -69,6 +70,12 @@ features:
   surfaces:
     api: ["GET /v1/cost/days", "GET /v1/cost/diff", "GET /v1/cost/months", "POST /mcp"]
     jobs: [cost]
+- id: cost-explain
+  title: Why a cost moved
+  area: statement
+  status: released
+  surfaces:
+    api: ["GET /v1/cost/explain"]
 - id: cost-forecast
   title: Month-end cost forecast
   area: statement

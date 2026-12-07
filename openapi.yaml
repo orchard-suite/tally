@@ -562,6 +562,61 @@ paths:
         "401": { $ref: "#/components/responses/UnknownToken" }
         "404": { $ref: "#/components/responses/CostUnknown" }
         "500": { $ref: "#/components/responses/Failed" }
+  /v1/cost/explain:
+    get:
+      operationId: getCostExplain
+      tags: [costs]
+      summary: Why each moved line of a difference moved
+      description: |
+        The difference between two periods, as /v1/cost/diff answers it,
+        with each new, gone, or moved line explained, the largest change
+        first. Each line lists the changes the change record (Annals)
+        holds for its thing, the group that holds it, and its account, in
+        either period: stated changes with their run and stated effects,
+        and writes an activity log read, matched to a run or nobody's. It
+        names the commitments that started or ended on it, the activity
+        logs that read the writes to its thing, and the open right-sizing
+        advice on it. A stated costs effect is set beside its subject's
+        cost over the whole month before the change against the first
+        whole month after it. Each line has one state, judged in this
+        order: committed, priced (the price moved and the quantity held),
+        matched, unexplained (its thing is watched for writes and nothing
+        touched it), or blind (nobody reads the writes to its thing, the
+        catalog does not hold it, or Tally reads no change record). Blind
+        is never unexplained. Actors are as Annals shows them to Tally's
+        reader token. Evidence only; it judges nothing.
+      security:
+        - frontDoor: []
+        - costToken: []
+      parameters:
+        - { $ref: "#/components/parameters/Scope" }
+        - name: before
+          in: query
+          description: The earlier period, YYYY-MM, last, or YYYY-MM-DD..YYYY-MM-DD. The month before after when left out.
+          schema: { type: string }
+        - name: after
+          in: query
+          description: The later period, YYYY-MM, current, last, or YYYY-MM-DD..YYYY-MM-DD. Last month when left out.
+          schema: { type: string }
+        - { $ref: "#/components/parameters/By" }
+        - name: cost
+          in: query
+          description: effective (amortized, the default) or billed.
+          schema: { type: string, enum: [effective, billed] }
+        - name: limit
+          in: query
+          description: The most moved lines, largest change first. 50 when left out; 0 for every line.
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: The explained difference.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CostExplanation" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnknownToken" }
+        "404": { $ref: "#/components/responses/CostUnknown" }
+        "500": { $ref: "#/components/responses/Failed" }
   /v1/cost/months:
     get:
       operationId: getCostMonths
@@ -810,6 +865,83 @@ components:
           type: object
           additionalProperties: { type: boolean }
           description: For each month either period touches, whether the provider has closed it.
+    CostExplanation:
+      type: object
+      required: [scope, before_period, after_period, by, cost, before, after, change, price_effect, quantity_effect, final, changes_read, states, lines]
+      properties:
+        scope: { type: string }
+        before_period: { $ref: "#/components/schemas/CostPeriod" }
+        after_period: { $ref: "#/components/schemas/CostPeriod" }
+        by: { type: string }
+        cost: { type: string, enum: [effective, billed] }
+        before: { type: number }
+        after: { type: number }
+        change: { type: number }
+        price_effect: { type: number }
+        quantity_effect: { type: number }
+        final: { type: object, additionalProperties: { type: boolean } }
+        changes_read: { type: boolean, description: Tally read the change record. Without it no line is matched or unexplained. }
+        states: { type: object, additionalProperties: { type: integer }, description: How many lines are in each state. }
+        more: { type: integer, description: How many moved lines the limit left out. }
+        lines:
+          type: array
+          items:
+            allOf:
+              - { $ref: "#/components/schemas/CostChange" }
+              - type: object
+                required: [explained, things, watched, changes]
+                properties:
+                  explained: { type: string, enum: [committed, priced, matched, unexplained, blind] }
+                  things: { type: array, items: { type: string }, description: "The catalog entities the line was read for, blueprint:key: its own, its group's, and its account's." }
+                  watched: { type: array, items: { type: string }, description: The activity logs that read the writes to its own thing through the later period. }
+                  commitments_started: { type: array, items: { type: string } }
+                  commitments_ended: { type: array, items: { type: string } }
+                  changes: { type: array, items: { $ref: "#/components/schemas/CostCause" } }
+                  advice:
+                    type: array
+                    items:
+                      type: object
+                      required: [resource, kind, change, savings_per_year]
+                      properties:
+                        resource: { type: string }
+                        kind: { type: string }
+                        change: { type: string }
+                        from: { type: string }
+                        to: { type: string }
+                        savings_per_year: { type: number }
+                        currency: { type: string }
+    CostCause:
+      type: object
+      description: One change the change record holds for a line's things.
+      required: [verb, source, key, at, actor, things]
+      properties:
+        verb: { type: string, enum: [change.stated, change.written] }
+        source: { type: string }
+        key: { type: string }
+        at: { type: string, format: date-time }
+        actor:
+          type: object
+          properties:
+            kind: { type: string }
+            id: { type: string }
+            on_behalf_of: { type: string }
+        run: { type: string, description: The stated change it belongs to; empty for a write nobody stated. }
+        unstated: { type: boolean }
+        operation: { type: string, description: What the activity log says the write did. }
+        things: { type: array, items: { type: string } }
+        effects: { type: array, items: { type: object }, description: What a stated change said it would do, in Annals's effect shape. }
+        outcomes:
+          type: array
+          items:
+            type: object
+            required: [subject, before_period, after_period, complete]
+            properties:
+              subject: { type: string }
+              stated_size: { type: integer }
+              before_period: { $ref: "#/components/schemas/CostPeriod" }
+              after_period: { $ref: "#/components/schemas/CostPeriod" }
+              measured: { type: number, description: The subject's cost in the month after less the month before. }
+              complete: { type: boolean, description: The month after has ended. }
     CostMonth:
       type: object
       required: [provider, account, month, final, rows, read_at]

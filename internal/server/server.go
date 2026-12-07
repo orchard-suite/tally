@@ -25,6 +25,7 @@ import (
 	"github.com/orchard-suite/tally/internal/collect"
 	"github.com/orchard-suite/tally/internal/collect/promapi"
 	"github.com/orchard-suite/tally/internal/estate"
+	"github.com/orchard-suite/tally/internal/explain"
 	"github.com/orchard-suite/tally/internal/ledger"
 	"github.com/orchard-suite/tally/internal/pool"
 
@@ -80,6 +81,8 @@ type Config struct {
 	// Ledger, when set, answers the cost ledger's questions: on the board,
 	// and on the API port to a cost token.
 	Ledger *ledger.Answers
+	// Explain, with Ledger, says why each moved line moved.
+	Explain *explain.Explainer
 	// CostTokens are the cost readers' tokens, by sha256 hex.
 	CostTokens map[string]string
 }
@@ -105,6 +108,9 @@ type Server struct {
 
 // New builds the server. It refuses a role that is not a bare role.
 func New(cfg Config, sources estate.Sources, inst *collect.Instruments, relay http.Handler, log *slog.Logger) (*Server, error) {
+	if cfg.Ledger != nil && cfg.Explain == nil {
+		cfg.Explain = &explain.Explainer{Answers: cfg.Ledger}
+	}
 	for name, role := range map[string]string{"DETAIL_ROLE": cfg.DetailRole, "ADMIN_ROLE": cfg.AdminRole} {
 		if role != "" && strings.ContainsAny(role, ". ,") {
 			return nil, fmt.Errorf("%s %q must be the bare role, such as Admin for the app role tally.Admin", name, role)
@@ -168,6 +174,7 @@ func (s *Server) Session() http.Handler {
 	handle("GET /v1/cost/days", s.costDays)
 	handle("GET /v1/cost/forecast", s.costForecast)
 	handle("GET /v1/cost/diff", s.costDiff)
+	handle("GET /v1/cost/explain", s.costExplain)
 	handle("GET /v1/cost/months", s.costMonths)
 	mux.Handle("POST /api/telemetry", s.gate.Wrap(s.relay))
 	return telemetry.Handler(mux, "session")
@@ -195,6 +202,7 @@ func (s *Server) API() http.Handler {
 		mux.HandleFunc("GET /v1/cost/days", s.costReader(s.costDays))
 		mux.HandleFunc("GET /v1/cost/forecast", s.costReader(s.costForecast))
 		mux.HandleFunc("GET /v1/cost/diff", s.costReader(s.costDiff))
+		mux.HandleFunc("GET /v1/cost/explain", s.costReader(s.costExplain))
 		mux.HandleFunc("GET /v1/cost/months", s.costReader(s.costMonths))
 		mux.Handle("/mcp", s.costMCP())
 	}

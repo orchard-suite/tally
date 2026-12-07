@@ -43,7 +43,8 @@ func TestShapeKeepsOpenAdviceOnly(t *testing.T) {
 		}
 	}
 	db := snap.Advice[0]
-	if db.Kind != Resize || db.From != "Standard_E8s_v5" || db.To != "Standard_E4s_v5" || db.CPUP95 != 18 || db.MemoryP95 != 38 || db.SavingsPerYear != 4800 || db.Currency != "USD" || db.ResourceGroup != "rg-data" {
+	if db.Kind != Resize || db.From != "Standard_E8s_v5" || db.To != "Standard_E4s_v5" || db.CPUP95 != 18 || db.MemoryP95 != 38 || db.SavingsPerYear != 4800 || db.Currency != "USD" || db.ResourceGroup != "rg-data" ||
+		db.Resource != "/subscriptions/00000000-0000-4000-8000-000000000002/resourcegroups/rg-data/providers/microsoft.compute/virtualmachines/vm-db-03" {
 		t.Fatalf("resize advice %+v", db)
 	}
 	if idle := snap.Advice[3]; idle.Kind != Shutdown || idle.To != "" || idle.SavingsPerYear != 360 {

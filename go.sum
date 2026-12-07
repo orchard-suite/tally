@@ -70,6 +70,8 @@ github.com/ncruces/go-strftime v1.1.0 h1:vtPmPWMkb539RGV9WpWT9EwJGvrOCKvMNI4obWL
 github.com/ncruces/go-strftime v1.1.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2KmZ9Fj7xeG/g=
 github.com/orchard-suite/platformkit/v3 v3.14.0 h1:+QmFeNuT3509BCT2AiRmTAdSLOUbG12vN0yvABCNAjE=
 github.com/orchard-suite/platformkit/v3 v3.14.0/go.mod h1:U6iNh74VXtexjohgl/7rUQf6XurBMpOm49vyjLDCbSk=
+github.com/orchard-suite/platformkit/v3 v3.15.0 h1:/9r87FDvWbbtET+yT6LnGUqDyuSPB9I33nRleqWFBdE=
+github.com/orchard-suite/platformkit/v3 v3.15.0/go.mod h1:U6iNh74VXtexjohgl/7rUQf6XurBMpOm49vyjLDCbSk=
 github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c h1:+mdjkGKdHQG3305AYmdv1U2eRNDiU2ErMBj1gwrq8eQ=
 github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c/go.mod h1:7rwL4CYBLnjLxUqIJNnCWiEdr3bn6IUYi15bNlnbCCU=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=

@@ -151,6 +151,14 @@ read from the catalog (`Catalog.Budget`) beside a forecast and never kept
 or judged. Tests that
   touch Postgres use `ledgertest`, which starts a throwaway server from
   the Postgres binaries on PATH or uses `TALLY_TEST_DATABASE_URL`.
+- `internal/explain` says why each moved cost line moved (ORC-1014):
+  the changes Annals holds for its thing, group, and account (read by the
+  entities they touched, with a reader token), the commitments that started
+  or ended, the logs that read its thing's writes (the catalog's
+  `writeLogs`), and the open advice on it. `Judge` is pure and gives one
+  state: committed, priced, matched, unexplained, or blind. A line is
+  unexplained only when its own thing is watched; blind is never shown as
+  unexplained. It names evidence and judges nothing.
 - `internal/costmcp` is the cost MCP server, on the API port at `/mcp`
   behind a cost token (`COST_TOKENS`); every tool answers what a route
   answers, from `ledger.Answers`.
@@ -203,8 +211,8 @@ or judged. Tests that
   and `X-Forwarded-Groups`, so only Traefik may reach it. The API port
   (8081) is `/healthz`, `POST /v1/usage`, `DELETE /v1/usage`, by
   which a shipper withdraws all its machine posted, and
-  `GET /v1/cost/days`, `GET /v1/cost/forecast`, `GET /v1/cost/diff`, and
-  `GET /v1/cost/months`
+  `GET /v1/cost/days`, `GET /v1/cost/forecast`, `GET /v1/cost/diff`,
+  `GET /v1/cost/explain`, and `GET /v1/cost/months`
   and the MCP tools at `/mcp` to a cost token,
   `GET /v1/machine/headroom`, what an app on a machine can draw on
   (`pool.Machine`: the rotation, the pools that apply to its models, and

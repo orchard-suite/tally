@@ -107,6 +107,8 @@ func Counted(v string) (map[string]bool, error) {
 
 // Advice is one VM's right-sizing advice.
 type Advice struct {
+	// Resource is the VM's resource id, lowercased, as the cost rows name it.
+	Resource      string `json:"resource"`
 	VM            string `json:"vm"`
 	ResourceGroup string `json:"resource_group"`
 	Subscription  string `json:"subscription"`
@@ -201,7 +203,8 @@ func Shape(pages, suppressions [][]byte, counted map[string]bool, at time.Time) 
 				continue
 			}
 			num := func(k string) float64 { f, _ := strconv.ParseFloat(d.X[k], 64); return f }
-			a := Advice{VM: d.VM, ResourceGroup: d.ResourceGroup, Subscription: d.Subscription, Kind: d.X["recommendationType"],
+			resource, _, _ := strings.Cut(strings.ToLower(d.ID), "/providers/microsoft.advisor/")
+			a := Advice{Resource: resource, VM: d.VM, ResourceGroup: d.ResourceGroup, Subscription: d.Subscription, Kind: d.X["recommendationType"],
 				From: d.X["currentSku"], To: d.X["targetSku"], CPUP95: num("MaxCpuP95"), MemoryP95: num("MaxMemoryP95"),
 				SavingsPerYear: num("annualSavingsAmount"), Currency: d.X["savingsCurrency"]}
 			if a.Kind == Shutdown {

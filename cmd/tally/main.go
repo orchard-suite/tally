@@ -37,6 +37,7 @@ import (
 	"github.com/orchard-suite/tally/internal/collect/subscriptions"
 	"github.com/orchard-suite/tally/internal/collect/vantage"
 	"github.com/orchard-suite/tally/internal/estate"
+	"github.com/orchard-suite/tally/internal/explain"
 	"github.com/orchard-suite/tally/internal/ledger"
 	"github.com/orchard-suite/tally/internal/server"
 	"github.com/orchard-suite/tally/internal/ship"
@@ -257,11 +258,30 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	var explainer *explain.Explainer
 	if costs != nil {
 		collectors = append(collectors, costs)
 		ledgerAnswers = &ledger.Answers{Store: costs.Store()}
+		explainer = &explain.Explainer{Answers: ledgerAnswers}
 		if costCatalog != nil {
 			ledgerAnswers.Catalog = costCatalog
+			explainer.Watch = costCatalog
+		}
+		if record := explain.AnnalsFromEnv(log, inst); record != nil {
+			explainer.Record = record
+		}
+		if ad != nil {
+			explainer.Advice = func() []explain.Advice {
+				snap := ad.Latest()
+				if snap == nil {
+					return nil
+				}
+				out := make([]explain.Advice, 0, len(snap.Advice))
+				for _, a := range snap.Advice {
+					out = append(out, explain.Advice{Resource: a.Resource, Kind: a.Kind, Change: a.Change, From: a.From, To: a.To, SavingsPerYear: a.SavingsPerYear, Currency: a.Currency})
+				}
+				return out
+			}
 		}
 	}
 	costTokens, err := server.ParseCostTokens(os.Getenv("COST_TOKENS"))
@@ -286,7 +306,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	srv, err := server.New(server.Config{Role: os.Getenv("REQUIRED_ROLE"), Prometheus: prom, Version: version, Agents: ag, DetailRole: os.Getenv("DETAIL_ROLE"), AdminRole: os.Getenv("ADMIN_ROLE"), Zone: zone, Ledger: ledgerAnswers, CostTokens: costTokens}, sources, inst, relay, log)
+	srv, err := server.New(server.Config{Role: os.Getenv("REQUIRED_ROLE"), Prometheus: prom, Version: version, Agents: ag, DetailRole: os.Getenv("DETAIL_ROLE"), AdminRole: os.Getenv("ADMIN_ROLE"), Zone: zone, Ledger: ledgerAnswers, Explain: explainer, CostTokens: costTokens}, sources, inst, relay, log)
 	if err != nil {
 		return err
 	}
