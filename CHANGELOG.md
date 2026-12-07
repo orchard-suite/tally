@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.18.2](https://github.com/orchard-suite/tally/compare/v1.18.1...v1.18.2) (2026-12-07)
+
+### Bug Fixes
+
+* **tally:** size only the pods of live workloads ([2ee4f5d](https://github.com/orchard-suite/tally/commit/2ee4f5dfe87f714b967d820d002f7f00796cc619))
+
 ## [1.18.1](https://github.com/orchard-suite/tally/compare/v1.18.0...v1.18.1) (2026-12-07)
 
 ### Bug Fixes
