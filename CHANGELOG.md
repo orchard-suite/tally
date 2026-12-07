@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.15.0](https://github.com/orchard-suite/tally/compare/v1.14.0...v1.15.0) (2026-12-07)
+
+### Features
+
+* **tally:** keep cloud cost by day and meter ([279059d](https://github.com/orchard-suite/tally/commit/279059de9f5cf965fccf5e00babfb979d33d4edb))
+
 ## [1.14.0](https://github.com/orchard-suite/tally/compare/v1.13.1...v1.14.0) (2026-12-03)
 
 ### Features
