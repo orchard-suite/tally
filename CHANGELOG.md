@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.18.4](https://github.com/orchard-suite/tally/compare/v1.18.3...v1.18.4) (2026-12-07)
+
+### Bug Fixes
+
+* **tally:** match each workload's own pods exactly ([c167c87](https://github.com/orchard-suite/tally/commit/c167c87e15c623e2a8cfff0f8d3b72eb5195d526))
+* **tally:** give a skill only its own plugin's installs ([d72ddb0](https://github.com/orchard-suite/tally/commit/d72ddb0be7baafe60bf4b8b54818b2a233979367))
+* **tally:** reread only files inside the agent folders ([f849aef](https://github.com/orchard-suite/tally/commit/f849aef3982dd5c560cff9f948ebefb66af2eed4))
+
 ## [1.18.3](https://github.com/orchard-suite/tally/compare/v1.18.2...v1.18.3) (2026-12-07)
 
 ### Bug Fixes
