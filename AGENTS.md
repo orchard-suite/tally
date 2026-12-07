@@ -144,7 +144,11 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   broker (platformkit `events`). Only the copy holding the ledger's lead
   (`Store.Lead`) reads clouds or sends events. `Answers` is what the API
   and the MCP tools ask (`Days`, `Diff`), resolving a scope through
-  `Within`; `Diff` is pure, works at the meter, and rolls up. Tests that
+  `Within`; `Diff` is pure, works at the meter, and rolls up. `Project`
+(`forecast.go`) is the month-end forecast (ORC-1015), pure: fixed charges
+as billed, usage at its last week's run rate, with a range. A budget is
+read from the catalog (`Catalog.Budget`) beside a forecast and never kept
+or judged. Tests that
   touch Postgres use `ledgertest`, which starts a throwaway server from
   the Postgres binaries on PATH or uses `TALLY_TEST_DATABASE_URL`.
 - `internal/costmcp` is the cost MCP server, on the API port at `/mcp`
@@ -199,7 +203,8 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   and `X-Forwarded-Groups`, so only Traefik may reach it. The API port
   (8081) is `/healthz`, `POST /v1/usage`, `DELETE /v1/usage`, by
   which a shipper withdraws all its machine posted, and
-  `GET /v1/cost/days`, `GET /v1/cost/diff`, and `GET /v1/cost/months`
+  `GET /v1/cost/days`, `GET /v1/cost/forecast`, `GET /v1/cost/diff`, and
+  `GET /v1/cost/months`
   and the MCP tools at `/mcp` to a cost token,
   `GET /v1/machine/headroom`, what an app on a machine can draw on
   (`pool.Machine`: the rotation, the pools that apply to its models, and

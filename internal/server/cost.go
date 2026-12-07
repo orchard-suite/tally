@@ -81,22 +81,32 @@ func (s *Server) costDays(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	scope, err := ledger.ParseScope(q.Get("scope"))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	m, err := s.cfg.Ledger.MonthOrCurrent(q.Get("month"))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	by, err := ledger.ParseLevel(q.Get("by"))
+	scope, m, by, err := costmcp.ParseMonth(s.cfg.Ledger, q.Get("scope"), q.Get("month"), q.Get("by"), ledger.ByMeter)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	out, err := s.cfg.Ledger.Days(r.Context(), scope, m, by)
+	if err != nil {
+		s.costError(w, r, err)
+		return
+	}
+	writeJSON(w, out)
+}
+
+// costForecast is GET /v1/cost/forecast?scope=&month=&by=: a scope's
+// month-end forecast, beside the budget the catalog holds on it.
+func (s *Server) costForecast(w http.ResponseWriter, r *http.Request) {
+	if s.ledgerOff(w) {
+		return
+	}
+	q := r.URL.Query()
+	scope, m, by, err := costmcp.ParseMonth(s.cfg.Ledger, q.Get("scope"), q.Get("month"), q.Get("by"), ledger.ByService)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	out, err := s.cfg.Ledger.Forecast(r.Context(), scope, m, by)
 	if err != nil {
 		s.costError(w, r, err)
 		return

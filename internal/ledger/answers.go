@@ -16,6 +16,9 @@ type Catalog interface {
 	IDs(ctx context.Context) (map[string]string, error)
 	// Program lists the entities that name a program, by blueprint:key.
 	Program(ctx context.Context, key string) ([]string, error)
+	// Budget reads an entity's budget for a month, in the currency's
+	// major unit, and the field it is in; ok is false when it holds none.
+	Budget(ctx context.Context, entity string) (field string, amount float64, ok bool, err error)
 }
 
 // ErrUnknownScope is a scope the ledger holds no cost for.
@@ -144,6 +147,47 @@ func (a *Answers) Diff(ctx context.Context, s Scope, before, after Period, by, b
 		}
 	}
 	return d, nil
+}
+
+// Forecast forecasts a scope's month to its end, at one level, beside the
+// budget the catalog holds on the scope's entity.
+func (a *Answers) Forecast(ctx context.Context, s Scope, m Month, by string) (Forecast, error) {
+	w, err := a.Within(ctx, s)
+	if err != nil {
+		return Forecast{}, err
+	}
+	days, err := a.Store.Lines(ctx, Question{Within: w, Period: Period{From: m.Prev().Time, To: m.End()}, By: by, Daily: true})
+	if err != nil {
+		return Forecast{}, err
+	}
+	f := Project(days, m, by, a.now())
+	f.Scope = s.String()
+	final, err := a.Store.Finality(ctx, w, MonthPeriod(m))
+	if err != nil {
+		return Forecast{}, err
+	}
+	f.Final = final[m.String()]
+	if a.Catalog == nil {
+		return f, nil
+	}
+	entity := s.String()
+	switch s.Kind {
+	case ScopeAccount, ScopeGroup, ScopeResource:
+		if entity, err = a.Store.EntityOf(ctx, s.ID); err != nil {
+			return Forecast{}, err
+		}
+	}
+	if entity == "" {
+		return f, nil
+	}
+	field, amount, ok, err := a.Catalog.Budget(ctx, entity)
+	if err != nil {
+		return Forecast{}, fmt.Errorf("budget of %s: %w", entity, err)
+	}
+	if ok {
+		f.Against(entity, field, amount)
+	}
+	return f, nil
 }
 
 // MonthOrCurrent reads a month, where empty is the current one and

@@ -69,6 +69,13 @@ features:
   surfaces:
     api: ["GET /v1/cost/days", "GET /v1/cost/diff", "GET /v1/cost/months", "POST /mcp"]
     jobs: [cost]
+- id: cost-forecast
+  title: Month-end cost forecast
+  area: statement
+  status: released
+  surfaces:
+    api: ["GET /v1/cost/forecast"]
+    jobs: [cost]
 - id: power-cost
   title: Power cost by namespace
   area: statement

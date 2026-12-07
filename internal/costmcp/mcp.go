@@ -16,7 +16,7 @@ import (
 	"github.com/orchard-suite/tally/internal/ledger"
 )
 
-const instructions = `Tally keeps each cloud account's cost as daily rows, down to the meter, and answers questions about a scope. A scope is a provider id (an Azure subscription, /subscriptions/<id>, or a resource group, /subscriptions/<id>/resourceGroups/<name>, or a resource), a catalog entity (blueprint:key), or program:<key>. A month is YYYY-MM, or current or last. Costs are effective (amortized) unless cost=billed. A month is final once the provider has closed it; until then its numbers can still move. Use cost_days for a scope's cost each day of a month, by service, group, resource, or meter; cost_diff for what moved between two periods, each line split into price and quantity and marked new, gone, moved, or held; cost_months for which months are final.`
+const instructions = `Tally keeps each cloud account's cost as daily rows, down to the meter, and answers questions about a scope. A scope is a provider id (an Azure subscription, /subscriptions/<id>, or a resource group, /subscriptions/<id>/resourceGroups/<name>, or a resource), a catalog entity (blueprint:key), or program:<key>. A month is YYYY-MM, or current or last. Costs are effective (amortized) unless cost=billed. A month is final once the provider has closed it; until then its numbers can still move. Use cost_days for a scope's cost each day of a month, by service, group, resource, or meter; cost_forecast for a scope's month-end cost forecast, with its range, each line's part, and the budget the catalog holds on the scope, if any (Tally keeps no budget of its own and judges none); cost_diff for what moved between two periods, each line split into price and quantity and marked new, gone, moved, or held; cost_months for which months are final.`
 
 // Handler is the streamable HTTP endpoint. The caller mounts it at /mcp
 // and checks the cost token first.
@@ -29,6 +29,7 @@ func NewServer(a *ledger.Answers, version string) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "tally", Title: "Tally", Version: version}, &mcp.ServerOptions{Instructions: instructions})
 	t := &tools{a: a}
 	mcp.AddTool(s, &mcp.Tool{Name: "cost_days", Description: "A scope's cost each day of one month, split by service, group, resource, or meter (the default: one meter on one resource), with the month's totals and whether it is final."}, t.days)
+	mcp.AddTool(s, &mcp.Tool{Name: "cost_forecast", Description: "A scope's effective cost forecast to the end of a month: what is charged so far, recurring charges still to be billed, usage at its last week's run rate, a low and a high, each line's part by service (the default), group, resource, or meter, and the budget the catalog holds on the scope beside it. A month that is over forecasts its actual."}, t.forecast)
 	mcp.AddTool(s, &mcp.Tool{Name: "cost_diff", Description: "What moved between two periods of a scope: the total change, and each line by service, group, resource, or meter, with what its price moved and what its quantity moved, marked new, gone, moved, or held, largest first."}, t.diff)
 	mcp.AddTool(s, &mcp.Tool{Name: "cost_months", Description: "Each month the ledger holds for an account, newest first: whether the provider has closed it, how many rows it has, and when it was read."}, t.months)
 	return s
@@ -44,15 +45,7 @@ type DaysIn struct {
 }
 
 func (t *tools) days(ctx context.Context, _ *mcp.CallToolRequest, in DaysIn) (*mcp.CallToolResult, ledger.Days, error) {
-	scope, err := ledger.ParseScope(in.Scope)
-	if err != nil {
-		return nil, ledger.Days{}, err
-	}
-	m, err := t.a.MonthOrCurrent(in.Month)
-	if err != nil {
-		return nil, ledger.Days{}, err
-	}
-	by, err := ledger.ParseLevel(in.By)
+	scope, m, by, err := ParseMonth(t.a, in.Scope, in.Month, in.By, ledger.ByMeter)
 	if err != nil {
 		return nil, ledger.Days{}, err
 	}
@@ -61,6 +54,51 @@ func (t *tools) days(ctx context.Context, _ *mcp.CallToolRequest, in DaysIn) (*m
 		return nil, ledger.Days{}, err
 	}
 	return text(fmt.Sprintf("%s %s: %.2f %s effective, %.2f billed, %d lines, final %v.", out.Scope, out.Month, out.Effective, out.Currency, out.Billed, len(out.Lines), out.Final)), out, nil
+}
+
+// ParseMonth reads a question about one month of a scope; by is
+// fallback when empty.
+func ParseMonth(a *ledger.Answers, scopeIn, monthIn, byIn, fallback string) (ledger.Scope, ledger.Month, string, error) {
+	scope, err := ledger.ParseScope(scopeIn)
+	if err != nil {
+		return scope, ledger.Month{}, "", err
+	}
+	m, err := a.MonthOrCurrent(monthIn)
+	if err != nil {
+		return scope, m, "", err
+	}
+	if byIn == "" {
+		byIn = fallback
+	}
+	by, err := ledger.ParseLevel(byIn)
+	return scope, m, by, err
+}
+
+// ForecastIn is cost_forecast's input.
+type ForecastIn struct {
+	Scope string `json:"scope" jsonschema:"an account, group, or resource id, a catalog entity as blueprint:key, or program:<key>"`
+	Month string `json:"month,omitempty" jsonschema:"YYYY-MM, current (the default), or last"`
+	By    string `json:"by,omitempty" jsonschema:"service (the default), group, resource, or meter"`
+	Limit int    `json:"limit,omitempty" jsonschema:"the most lines, largest forecast first; every line when zero"`
+}
+
+func (t *tools) forecast(ctx context.Context, _ *mcp.CallToolRequest, in ForecastIn) (*mcp.CallToolResult, ledger.Forecast, error) {
+	scope, m, by, err := ParseMonth(t.a, in.Scope, in.Month, in.By, ledger.ByService)
+	if err != nil {
+		return nil, ledger.Forecast{}, err
+	}
+	f, err := t.a.Forecast(ctx, scope, m, by)
+	if err != nil {
+		return nil, ledger.Forecast{}, err
+	}
+	if in.Limit > 0 && len(f.Lines) > in.Limit {
+		f.Lines = f.Lines[:in.Limit]
+	}
+	msg := fmt.Sprintf("%s %s: forecast %.2f %s (%.2f to %.2f), %.2f so far, %d days left.", f.Scope, f.Month, f.Forecast, f.Currency, f.Low, f.High, f.Actual, f.DaysLeft)
+	if f.Budget != nil {
+		msg += fmt.Sprintf(" Budget %.2f: the forecast is %.2f over it.", f.Budget.Amount, f.Budget.Forecast)
+	}
+	return text(msg), f, nil
 }
 
 // DiffIn is cost_diff's input.

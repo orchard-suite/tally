@@ -346,9 +346,18 @@
     T.getJSON("/v1/cost/months").then(function (r) {
       var seen = {};
       var accounts = (r.months || []).map(function (m) { return m.account; }).filter(function (a) { if (seen[a]) return false; seen[a] = true; return true; });
-      return Promise.all(accounts.map(function (a) { return T.getJSON("/v1/cost/diff?by=service&scope=" + encodeURIComponent(a)); }));
-    }).then(function (diffs) {
-      diffs.forEach(function (d) {
+      return Promise.all(accounts.map(function (a) {
+        var q = encodeURIComponent(a);
+        return Promise.all([T.getJSON("/v1/cost/diff?by=service&scope=" + q), T.getJSON("/v1/cost/forecast?by=service&scope=" + q)]);
+      }));
+    }).then(function (pairs) {
+      pairs.forEach(function (pair) {
+        var d = pair[0], f = pair[1];
+        if (f.through) {
+          var said = "This month " + money(f.actual) + " so far, forecast " + money(f.forecast) + " (" + money(f.low) + " to " + money(f.high) + ")";
+          if (f.budget) said += f.budget.forecast_over > 0 ? ", " + money(f.budget.forecast_over) + " over its budget of " + money(f.budget.amount) : ", inside its budget of " + money(f.budget.amount);
+          box.appendChild(el("p", "say", handle(f.scope.split("/").pop()) + ": " + said + "."));
+        }
         var open = Object.keys(d.final || {}).some(function (k) { return !d.final[k]; });
         sub(box, "What moved, " + d.before_period.from.slice(0, 7) + " to " + d.after_period.from.slice(0, 7), handle(d.scope.split("/").pop()) + (open ? ", not final" : ""));
         var most = Math.max(0.01, sum(d.lines, function (l) { return Math.abs(l.change); }));

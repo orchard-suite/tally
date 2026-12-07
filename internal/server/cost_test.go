@@ -43,6 +43,9 @@ func costServer(t *testing.T) (*Server, string) {
 			t.Fatal(err)
 		}
 	}
+	if _, _, err := store.Resolve(ctx, map[string]string{costAcct: "azure_subscription:sub-prod"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	inst, err := collect.NewInstruments()
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +53,7 @@ func costServer(t *testing.T) (*Server, string) {
 	log := slog.New(slog.DiscardHandler)
 	relay, _ := faro.NewRelay(faro.Config{Service: "tally", Version: "test"}, log)
 	sum := sha256.Sum256([]byte("test-token"))
-	answers := &ledger.Answers{Store: store, Now: func() time.Time { return time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC) }}
+	answers := &ledger.Answers{Store: store, Catalog: budgets{"azure_subscription:sub-prod": 12}, Now: func() time.Time { return time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC) }}
 	s, err := New(Config{Version: "test", Ledger: answers, CostTokens: map[string]string{hex.EncodeToString(sum[:]): "budget-agent"}}, estate.Sources{}, inst, relay, log)
 	if err != nil {
 		t.Fatal(err)
@@ -106,6 +109,50 @@ func TestCostToolsAnswerOverMCP(t *testing.T) {
 	if err := json.Unmarshal(raw, &days); err != nil || days.Month != "2026-11" || days.Effective != 15 || len(days.Lines) != 1 {
 		t.Fatalf("days: %s", raw)
 	}
+}
+
+func TestCostForecastSetsTheCatalogsBudgetBeside(t *testing.T) {
+	s, token := costServer(t)
+	api := httptest.NewServer(s.API())
+	defer api.Close()
+	req, _ := http.NewRequest(http.MethodGet, api.URL+"/v1/cost/forecast?scope="+costAcct+"&month=last", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("forecast: %v %v", res.StatusCode, err)
+	}
+	var f ledger.Forecast
+	if err := json.NewDecoder(res.Body).Decode(&f); err != nil {
+		t.Fatal(err)
+	}
+	if f.Month != "2026-11" || !f.Ended || f.Forecast != 15 || f.By != "service" || f.Budget == nil || f.Budget.Amount != 12 || f.Budget.Forecast != 3 || f.Budget.Entity != "azure_subscription:sub-prod" {
+		t.Fatalf("last month's forecast is its actual, beside its budget: %+v %+v", f, f.Budget)
+	}
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: api.URL + "/mcp", HTTPClient: &http.Client{Transport: bearer{token}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	call, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "cost_forecast", Arguments: map[string]any{"scope": "azure_subscription:sub-prod"}})
+	if err != nil || call.IsError {
+		t.Fatalf("cost_forecast: %v %+v", err, call)
+	}
+	raw, _ := json.Marshal(call.StructuredContent)
+	if err := json.Unmarshal(raw, &f); err != nil || f.Month != "2026-12" || f.Ended || f.DaysLeft != 31 || f.Forecast != 15*31 || f.High <= f.Forecast {
+		t.Fatalf("this month, before any of its cost is in, at the last known rate: %s", raw)
+	}
+}
+
+// budgets is a catalog that holds a budget on some entities.
+type budgets map[string]float64
+
+func (budgets) IDs(context.Context) (map[string]string, error)    { return nil, nil }
+func (budgets) Program(context.Context, string) ([]string, error) { return nil, nil }
+func (b budgets) Budget(_ context.Context, e string) (string, float64, bool, error) {
+	v, ok := b[e]
+	return "budget_month_cents", v, ok, nil
 }
 
 type bearer struct{ token string }

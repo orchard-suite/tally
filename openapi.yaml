@@ -487,6 +487,40 @@ paths:
         "401": { $ref: "#/components/responses/UnknownToken" }
         "404": { $ref: "#/components/responses/CostUnknown" }
         "500": { $ref: "#/components/responses/Failed" }
+  /v1/cost/forecast:
+    get:
+      operationId: getCostForecast
+      tags: [costs]
+      summary: A scope's cost forecast to the end of a month
+      description: |
+        The effective cost a scope will reach by the end of one month: what
+        is charged so far, the recurring charges billed last month and not
+        yet this month, and usage at its run rate over the week before the
+        last day the ledger holds, with a low and a high. The range spreads
+        the run rate by its daily deviation over every day to come, and is
+        wider while fewer than seven days are known. Each line at the level
+        asked (service unless by names another) carries its own part, and
+        the lines sum to the forecast. When the catalog holds a budget on
+        the scope's entity (COST_BUDGET_FIELD, budget_month_cents), it is
+        set beside the forecast; Tally keeps no budget and judges none. A
+        month that is over forecasts its actual.
+      security:
+        - frontDoor: []
+        - costToken: []
+      parameters:
+        - { $ref: "#/components/parameters/Scope" }
+        - { $ref: "#/components/parameters/Month" }
+        - { $ref: "#/components/parameters/By" }
+      responses:
+        "200":
+          description: The forecast.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CostForecast" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnknownToken" }
+        "404": { $ref: "#/components/responses/CostUnknown" }
+        "500": { $ref: "#/components/responses/Failed" }
   /v1/cost/diff:
     get:
       operationId: getCostDiff
@@ -670,6 +704,7 @@ components:
         billed_cost: { type: number }
         effective_cost: { type: number, description: Amortized cost. }
         usage_cost: { type: number, description: The part of effective_cost charged by use, against fixed and one-time charges. }
+        recurring_cost: { type: number, description: The part of effective_cost charged again each period. }
         commitments: { type: array, items: { type: string }, description: The reservations and savings plans that covered it. }
     CostDays:
       type: object
@@ -684,6 +719,48 @@ components:
         currency: { type: string }
         through: { type: string, format: date-time, description: The last day the ledger holds. }
         lines: { type: array, items: { $ref: "#/components/schemas/CostLine" } }
+    CostForecast:
+      type: object
+      required: [scope, month, currency, ended, final, actual, fixed, fixed_to_come, run_rate, rate_days, days_left, forecast, low, high, by, lines]
+      properties:
+        scope: { type: string }
+        month: { type: string }
+        currency: { type: string }
+        ended: { type: boolean, description: The month is over, and its forecast is its actual. }
+        final: { type: boolean, description: The provider has closed the month. }
+        through: { type: string, format: date-time, description: The last day the ledger holds cost for. }
+        actual: { type: number, description: The month's effective cost so far. }
+        fixed: { type: number, description: The part of actual not charged by use. }
+        fixed_to_come: { type: number, description: Recurring charges billed last month and not yet this month. }
+        run_rate: { type: number, description: Usage per day. }
+        rate_days: { type: integer, description: The days the run rate is read from. }
+        days_left: { type: integer, description: The days after through to the month's end. }
+        forecast: { type: number }
+        low: { type: number }
+        high: { type: number }
+        budget:
+          type: object
+          description: The budget the catalog holds on the scope's entity, when it holds one.
+          required: [entity, field, amount, forecast_over, actual_over]
+          properties:
+            entity: { type: string }
+            field: { type: string }
+            amount: { type: number, description: In the currency's major unit. }
+            forecast_over: { type: number, description: The forecast less the budget; above zero is over it. }
+            actual_over: { type: number, description: The cost so far less the budget. }
+        by: { type: string }
+        lines:
+          type: array
+          items:
+            allOf:
+              - { $ref: "#/components/schemas/CostLine" }
+              - type: object
+                required: [actual, fixed_to_come, run_rate, forecast]
+                properties:
+                  actual: { type: number }
+                  fixed_to_come: { type: number }
+                  run_rate: { type: number }
+                  forecast: { type: number }
     CostPeriod:
       type: object
       required: [from, to]

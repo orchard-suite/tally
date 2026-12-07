@@ -53,6 +53,9 @@ type Line struct {
 	// Usage is the part of Effective charged by use, as against fixed and
 	// one-time charges.
 	Usage float64 `json:"usage_cost"`
+	// Recurring is the part of Effective charged again each period, such
+	// as a subscription's monthly fee.
+	Recurring float64 `json:"recurring_cost"`
 	// Commitments are the reservations and savings plans that covered it.
 	Commitments []string `json:"commitments,omitempty"`
 }
@@ -116,6 +119,7 @@ func (s *Store) Lines(ctx context.Context, q Question) ([]Line, error) {
 	}
 	sel := strings.Join(group, ", ") + `, MAX(resource_name), MAX(x_entity), SUM(consumed_quantity), SUM(billed_cost), SUM(effective_cost),
   SUM(effective_cost) FILTER (WHERE charge_frequency = 'Usage-Based'),
+  SUM(effective_cost) FILTER (WHERE charge_frequency = 'Recurring'),
   COALESCE(array_agg(DISTINCT commitment_discount_id) FILTER (WHERE commitment_discount_id <> ''), '{}')`
 	query := `SELECT ` + sel + ` FROM cost_rows
 WHERE (sub_account_id = ANY($1) OR x_group_id = ANY($1) OR resource_id = ANY($1))
@@ -131,7 +135,7 @@ GROUP BY ` + strings.Join(group, ", ") + ` ORDER BY ` + strings.Join(group, ", "
 		var l Line
 		var day time.Time
 		var name, entity string
-		var usage sql.NullFloat64
+		var usage, recurring sql.NullFloat64
 		var commitments []string
 		dest := []any{}
 		if q.Daily {
@@ -141,7 +145,7 @@ GROUP BY ` + strings.Join(group, ", ") + ` ORDER BY ` + strings.Join(group, ", "
 		for _, c := range cols {
 			dest = append(dest, map[string]any{"service_name": &l.Service, "x_group_id": &l.Group, "resource_id": &l.Resource, "sku_meter": &l.Meter, "pricing_unit": &l.Unit}[c])
 		}
-		dest = append(dest, &name, &entity, &l.Quantity, &l.Billed, &l.Effective, &usage, &commitments)
+		dest = append(dest, &name, &entity, &l.Quantity, &l.Billed, &l.Effective, &usage, &recurring, &commitments)
 		if err := rs.Scan(dest...); err != nil {
 			return nil, err
 		}
@@ -155,18 +159,12 @@ GROUP BY ` + strings.Join(group, ", ") + ` ORDER BY ` + strings.Join(group, ", "
 		if q.By != ByMeter {
 			l.Quantity = 0
 		}
-		l.Usage = usage.Float64
+		l.Usage, l.Recurring = usage.Float64, recurring.Float64
 		sort.Strings(commitments)
 		l.Commitments = commitments
 		out = append(out, l)
 	}
 	return out, rs.Err()
-}
-
-// Totals reads a scope's cost each day of a period, split into fixed and
-// usage charges, as a forecast reads it.
-func (s *Store) Totals(ctx context.Context, within Within, p Period) ([]Line, error) {
-	return s.Lines(ctx, Question{Within: within, Period: p, By: ByService, Daily: true})
 }
 
 // Finality says, for the accounts a scope's rows fall in, whether each

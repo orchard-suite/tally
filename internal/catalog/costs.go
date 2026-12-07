@@ -3,8 +3,10 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -23,6 +25,9 @@ const (
 	MonthToDateField    = "cost_month_to_date_cents"
 	MonthlyAverageField = "cost_monthly_average_cents"
 	CostUpdatedField    = "cost_updated"
+	ForecastField       = "cost_forecast_cents"
+	ForecastLowField    = "cost_forecast_low_cents"
+	ForecastHighField   = "cost_forecast_high_cents"
 	// CostScope is the scope of tally's cost runs on the hub.
 	CostScope = "tally-cost"
 )
@@ -37,6 +42,7 @@ type Costs struct {
 	writer     *orrery.Client
 	blueprints []string
 	field      string
+	budget     string
 	inst       *collect.Instruments
 	log        *slog.Logger
 	offered    map[string]bool
@@ -57,9 +63,12 @@ func CostsFromEnv(log *slog.Logger, inst *collect.Instruments) *Costs {
 		log.Info("cost catalog off", "reason", "ORRERY_URL, ORRERY_READ_TOKEN, and COST_CATALOG_BLUEPRINTS are not all set")
 		return nil
 	}
-	c := &Costs{reader: orrery.New(base, read, orrery.WithLogger(log)), blueprints: blueprints, field: "resource_id", inst: inst, log: log, offered: map[string]bool{}}
+	c := &Costs{reader: orrery.New(base, read, orrery.WithLogger(log)), blueprints: blueprints, field: "resource_id", budget: "budget_month_cents", inst: inst, log: log, offered: map[string]bool{}}
 	if f := os.Getenv("COST_CATALOG_FIELD"); f != "" {
 		c.field = f
+	}
+	if f := os.Getenv("COST_BUDGET_FIELD"); f != "" {
+		c.budget = f
 	}
 	if token := os.Getenv("ORRERY_TOKEN"); token != "" {
 		c.writer = orrery.New(base, token, orrery.WithLogger(log))
@@ -109,10 +118,38 @@ func (c *Costs) Program(ctx context.Context, key string) ([]string, error) {
 	return out, nil
 }
 
-// SummaryEntities shapes each account's summary into an enrich write on
-// the entity that holds the account, skipping an account the catalog
-// does not hold.
-func SummaryEntities(summaries []ledger.Summary, entityOf map[string]string, extra map[string]map[string]any, at time.Time) []orrery.Entity {
+// Budget reads an entity's monthly budget from the field COST_BUDGET_FIELD
+// names (budget_month_cents), a whole count of cents, in major units. An
+// entity the catalog does not hold, or one with no budget, has none.
+func (c *Costs) Budget(ctx context.Context, entity string) (string, float64, bool, error) {
+	blueprint, key, ok := strings.Cut(entity, ":")
+	if !ok {
+		return c.budget, 0, false, nil
+	}
+	var r struct {
+		Fields map[string]json.RawMessage `json:"fields"`
+	}
+	err := c.reader.Call(ctx, "GET", "/v1/entities/"+url.PathEscape(blueprint)+"/"+url.PathEscape(key), nil, &r)
+	c.inst.Upstream(ctx, Upstream, outcome(err))
+	var status *orrery.APIError
+	if errors.As(err, &status) && status.Status == http.StatusNotFound {
+		return c.budget, 0, false, nil
+	}
+	if err != nil {
+		return c.budget, 0, false, err
+	}
+	var cents *float64
+	if json.Unmarshal(r.Fields[c.budget], &cents) != nil || cents == nil {
+		return c.budget, 0, false, nil
+	}
+	return c.budget, *cents / 100, true, nil
+}
+
+// SummaryEntities shapes each account's summary and this month's
+// forecast into an enrich write on the entity that holds the account,
+// skipping an account the catalog does not hold. An account with no
+// forecast writes none.
+func SummaryEntities(summaries []ledger.Summary, forecasts map[string]ledger.Forecast, entityOf map[string]string, at time.Time) []orrery.Entity {
 	var out []orrery.Entity
 	for _, s := range summaries {
 		e := entityOf[s.Account]
@@ -126,8 +163,10 @@ func SummaryEntities(summaries []ledger.Summary, entityOf map[string]string, ext
 			MonthlyAverageField: ledger.Cents(s.MonthlyAverage),
 			CostUpdatedField:    at.UTC().Format(time.RFC3339),
 		}
-		for k, v := range extra[s.Account] {
-			fields[k] = v
+		if f, ok := forecasts[s.Account]; ok && f.Through != nil {
+			fields[ForecastField] = ledger.Cents(f.Forecast)
+			fields[ForecastLowField] = ledger.Cents(f.Low)
+			fields[ForecastHighField] = ledger.Cents(f.High)
 		}
 		out = append(out, orrery.Entity{Blueprint: blueprint, Key: key, Fields: fields})
 	}
@@ -145,6 +184,9 @@ func CostFields(currency string) map[string]any {
 		LastMonthField:      money("Cost last month", "Last month's effective (amortized) cost, from the provider's cost rows. Written by tally.", currency),
 		MonthToDateField:    money("Cost this month", "This month's effective cost so far. Written by tally.", currency),
 		MonthlyAverageField: money("Average monthly cost", "The average effective cost of the whole months of the last year. Written by tally.", currency),
+		ForecastField:       money("Cost forecast this month", "This month's effective cost forecast to its end: fixed charges as billed, usage at its last week's run rate. Written by tally.", currency),
+		ForecastLowField:    money("Cost forecast, low", "The low end of the forecast's range. Written by tally.", currency),
+		ForecastHighField:   money("Cost forecast, high", "The high end of the forecast's range. Written by tally.", currency),
 		CostUpdatedField:    map[string]any{"type": "datetime", "title": "Cost updated", "description": "When tally last wrote the account's cost."},
 	}
 }

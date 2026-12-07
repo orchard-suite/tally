@@ -166,6 +166,7 @@ func (s *Server) Session() http.Handler {
 	handle("GET /v1/pools", s.pools)
 	handle("GET /v1/gateway/keys", s.gatewayKeys)
 	handle("GET /v1/cost/days", s.costDays)
+	handle("GET /v1/cost/forecast", s.costForecast)
 	handle("GET /v1/cost/diff", s.costDiff)
 	handle("GET /v1/cost/months", s.costMonths)
 	mux.Handle("POST /api/telemetry", s.gate.Wrap(s.relay))
@@ -192,6 +193,7 @@ func (s *Server) API() http.Handler {
 	}
 	if s.cfg.Ledger != nil {
 		mux.HandleFunc("GET /v1/cost/days", s.costReader(s.costDays))
+		mux.HandleFunc("GET /v1/cost/forecast", s.costReader(s.costForecast))
 		mux.HandleFunc("GET /v1/cost/diff", s.costReader(s.costDiff))
 		mux.HandleFunc("GET /v1/cost/months", s.costReader(s.costMonths))
 		mux.Handle("/mcp", s.costMCP())

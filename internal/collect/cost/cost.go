@@ -58,12 +58,7 @@ type Collector struct {
 	perRound int
 	log      *slog.Logger
 	inst     *collect.Instruments
-	// Extra, when set, adds fields to each account's catalog write, such
-	// as its forecast.
-	Extra func(ctx context.Context, s ledger.Summary) (map[string]any, error)
-	// ExtraFields are the fields Extra writes, offered with the rest.
-	ExtraFields func(currency string) map[string]any
-	now         func() time.Time
+	now      func() time.Time
 
 	unmapped, mapped, waiting atomic.Int64
 }
@@ -301,7 +296,8 @@ func (c *Collector) sendWaiting(ctx context.Context) {
 	}
 }
 
-// publish writes each account's summary onto its catalog entity.
+// publish writes each account's summary and this month's forecast onto
+// its catalog entity.
 func (c *Collector) publish(ctx context.Context, ids map[string]string, now time.Time) error {
 	current := ledger.MonthOf(now)
 	months, err := c.store.AccountMonths(ctx, ledger.Month{Time: current.AddDate(-1, 0, 0)})
@@ -309,25 +305,19 @@ func (c *Collector) publish(ctx context.Context, ids map[string]string, now time
 		return err
 	}
 	summaries := ledger.Summaries(months, current)
-	extra := map[string]map[string]any{}
+	forecasts := map[string]ledger.Forecast{}
 	currency := "USD"
 	for _, s := range summaries {
 		if s.Currency != "" {
 			currency = s.Currency
 		}
-		if c.Extra != nil {
-			if extra[s.Account], err = c.Extra(ctx, s); err != nil {
-				return err
-			}
+		days, err := c.store.Lines(ctx, ledger.Question{Within: ledger.Within{s.Account}, Period: ledger.Period{From: current.Prev().Time, To: current.End()}, By: ledger.ByService, Daily: true})
+		if err != nil {
+			return fmt.Errorf("forecast %s: %w", s.Account, err)
 		}
+		forecasts[s.Account] = ledger.Project(days, current, ledger.ByService, now)
 	}
-	fields := catalog.CostFields(currency)
-	if c.ExtraFields != nil {
-		for k, v := range c.ExtraFields(currency) {
-			fields[k] = v
-		}
-	}
-	return c.catalog.Write(ctx, catalog.SummaryEntities(summaries, ids, extra, now), fields, now)
+	return c.catalog.Write(ctx, catalog.SummaryEntities(summaries, forecasts, ids, now), catalog.CostFields(currency), now)
 }
 
 func (c *Collector) register() error {

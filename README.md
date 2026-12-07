@@ -420,8 +420,22 @@ each row names the entity it bills, and a row the catalog does not hold is
 counted as unmapped. With `ORRERY_TOKEN` too, each account's entity gets
 `cost_last_month_cents`, `cost_month_to_date_cents`, and
 `cost_monthly_average_cents` (the whole months of the last year), by
-effective cost, and `cost_updated`, written in enrich mode in the scope
-`tally-cost`.
+effective cost, this month's forecast beside them
+(`cost_forecast_cents`, `cost_forecast_low_cents`,
+`cost_forecast_high_cents`), and `cost_updated`, written in enrich mode in
+the scope `tally-cost`.
+
+A forecast (Orchard decision 1015) is a scope's effective cost to the end
+of a month, from its daily rows: what is charged so far, the recurring
+charges billed last month and not yet this month, and usage at its run
+rate over the week before the last day the ledger holds. That last day is
+read as at least the run rate, since a provider is still adding to it. The
+range spreads the run rate by its daily deviation over every day to come,
+and stays wide while fewer than seven days are known. A month that is over
+forecasts its actual. When the catalog holds a budget on the scope's
+entity, in the field `COST_BUDGET_FIELD` names (`budget_month_cents`, a
+whole count of cents), the answer sets it beside the forecast. Tally keeps
+no budget and judges none: the catalog draws the light.
 
 The ledger answers three questions, on the board's session port to a
 person and on the API port to a cost token (`COST_TOKENS`,
@@ -431,6 +445,7 @@ person and on the API port to a cost token (`COST_TOKENS`,
 | Question | Route | MCP tool |
 | --- | --- | --- |
 | A scope's cost each day of a month, by service, group, resource, or meter | `GET /v1/cost/days?scope=&month=&by=` | `cost_days` |
+| A scope's cost forecast to the month's end, with its range, each line's part, and the catalog's budget beside it | `GET /v1/cost/forecast?scope=&month=&by=` | `cost_forecast` |
 | What moved between two periods, each line split into price and quantity and marked new, gone, moved, or held | `GET /v1/cost/diff?scope=&before=&after=&by=&cost=` | `cost_diff` |
 | Which months are final | `GET /v1/cost/months?account=` | `cost_months` |
 
@@ -444,7 +459,8 @@ periods. A meter used in both periods splits as (new unit price - old
 unit price) x new quantity, and the rest is quantity; a meter in one
 period alone moved by quantity; a charge with no quantity moved by price;
 a coarser line sums its meters' parts. The board's Cloud section shows
-each account's last month against the month before, by service.
+each account's forecast, and its last month against the month before, by
+service.
 
 ### Cost on the catalog
 
@@ -612,6 +628,7 @@ page's telemetry goes through `POST /api/telemetry` as the Faro app
 | `COST_INTERVAL`, `COST_KEEP_MONTHS` | `6h`, `13` | How often the ledger reads its clouds; how many whole months before this one it keeps, 13 or more |
 | `COST_BROKER`, `COST_BROKER_NAMESPACE`, `COST_BROKER_TOPIC` | off | `servicebus` sends `cost.period_closed` to that Service Bus topic as the Azure identity |
 | `COST_CATALOG_BLUEPRINTS`, `COST_CATALOG_FIELD` | off, `resource_id` | The catalog blueprints whose entities hold a provider id, and the field it is in |
+| `COST_BUDGET_FIELD` | `budget_month_cents` | The catalog field that holds an entity's monthly budget, in cents, read beside a forecast |
 | `COST_TOKENS` | empty | `name=<sha256 hex of its token>,...`: who may read the cost ledger on the API port and its MCP tools |
 | `K8S_WINDOW`, `K8S_HEADROOM`, `K8S_INTERVAL` | `7d`, `0.3`, `15m` | The window workloads' use is read over; the headroom above use a size keeps (servers too); how often the workloads are read |
 | `K8S_MANAGED` | `kube-system,aks-*` | Namespace patterns the platform sizes, comma-separated: judged, but kept apart and out of the totals |
