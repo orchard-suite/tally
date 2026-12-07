@@ -1041,7 +1041,10 @@ const installedMark = "installed"
 func (s *Shipper) reread() {
 	n := 0
 	for path := range s.files {
-		under := func(root string) bool { return root != "" && strings.HasPrefix(path, root) }
+		under := func(root string) bool {
+			rel, err := filepath.Rel(root, path)
+			return root != "" && err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+		}
 		if !under(s.cfg.Claude) && !under(s.cfg.Ion) {
 			continue
 		}

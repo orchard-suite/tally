@@ -55,7 +55,7 @@ func TestAPlaceKeptUnderEarlierRulesIsReadAgain(t *testing.T) {
 	}
 	state := filepath.Join(dir, "ship.json")
 	// A place with no version: kept before a plugin's use left a route.
-	if err := os.WriteFile(state, []byte(`{"files":{"`+recent+`":{"offset":3},"`+old+`":{"offset":3},"/elsewhere/ion.jsonl":{"size":9}},"known":{},"sent":{},"active":{"claude:a":{"seen":[],"buckets":[],"uses":[{"Model":"m","Kind":"skill","Name":"orrery:orrery-model","Minute":60,"count":2}],"last":"2026-11-15T10:00:00Z"}}}`), 0o600); err != nil {
+	if err := os.WriteFile(state, []byte(`{"files":{"`+recent+`":{"offset":3},"`+old+`":{"offset":3},"/elsewhere/ion.jsonl":{"size":9},"`+projects+`-old/p/x.jsonl":{"size":7}},"known":{},"sent":{},"active":{"claude:a":{"seen":[],"buckets":[],"uses":[{"Model":"m","Kind":"skill","Name":"orrery:orrery-model","Minute":60,"count":2}],"last":"2026-11-15T10:00:00Z"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg := Config{URL: "http://tally.invalid", Token: "secret", Claude: projects, State: state, Every: time.Minute}
@@ -68,7 +68,7 @@ func TestAPlaceKeptUnderEarlierRulesIsReadAgain(t *testing.T) {
 			t.Errorf("%s is read again from its start, however old", p)
 		}
 	}
-	if s.files["/elsewhere/ion.jsonl"].Size != 9 {
+	if s.files["/elsewhere/ion.jsonl"].Size != 9 || s.files[projects+"-old/p/x.jsonl"].Size != 7 {
 		t.Errorf("another agent's file keeps its place: %+v", s.files)
 	}
 	if _, held := s.convs["claude:a"]; held {
