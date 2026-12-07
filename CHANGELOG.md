@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.17.0](https://github.com/orchard-suite/tally/compare/v1.16.0...v1.17.0) (2026-12-07)
+
+### Features
+
+* **tally:** explain each moved cost line ([62dd67b](https://github.com/orchard-suite/tally/commit/62dd67b89f4dc660b0984c8776c2baa3822904c3))
+
 ## [1.16.0](https://github.com/orchard-suite/tally/compare/v1.15.0...v1.16.0) (2026-12-07)
 
 ### Features
