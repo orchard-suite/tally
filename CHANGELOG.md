@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.18.5](https://github.com/orchard-suite/tally/compare/v1.18.4...v1.18.5) (2026-12-08)
+
+### Bug Fixes
+
+* **tally:** publish cost for each account that read ([df6bd0f](https://github.com/orchard-suite/tally/commit/df6bd0f452805e533e7ab50792419a7ca78e2709))
+
 ## [1.18.4](https://github.com/orchard-suite/tally/compare/v1.18.3...v1.18.4) (2026-12-07)
 
 ### Bug Fixes
