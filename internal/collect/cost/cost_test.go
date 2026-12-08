@@ -82,10 +82,12 @@ func TestRoundFillsMonthsAndSendsEachCloseOnce(t *testing.T) {
 }
 
 // fleet is a cloud of several accounts; an account in fail refuses every
-// read, and one in slow waits until its read's time runs out.
+// read, and one in slow waits until its read's time runs out. onRead, when
+// set, is called with each account before its read.
 type fleet struct {
 	ids        []string
 	fail, slow map[string]bool
+	onRead     func(account string)
 	mu         sync.Mutex
 	reads      []string
 }
@@ -102,6 +104,9 @@ func (f *fleet) Read(ctx context.Context, a ledger.Account, m ledger.Month, now 
 	f.mu.Lock()
 	f.reads = append(f.reads, a.ID+" "+m.String())
 	f.mu.Unlock()
+	if f.onRead != nil {
+		f.onRead(a.ID)
+	}
 	if f.fail[a.ID] {
 		return ledger.Read{}, errors.New("ActualCost: refused")
 	}
@@ -170,6 +175,39 @@ func TestRoundPublishesEveryAccountThatReadWhenAnotherFails(t *testing.T) {
 	}
 }
 
+func TestRoundPublishesEachAccountOnceItsMonthsRead(t *testing.T) {
+	src := &fleet{ids: []string{sub("a1"), sub("a2"), sub("a3")}}
+	cat := &hub{}
+	var logs bytes.Buffer
+	c := fleetCollector(t, src, cat, &logs)
+	if err := c.Round(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	src.fail, cat.written = map[string]bool{sub("a2"): true}, nil
+	seen := map[string][]string{}
+	src.onRead = func(id string) {
+		if _, ok := seen[id]; !ok {
+			seen[id] = slices.Clone(cat.written)
+		}
+	}
+	err := c.Round(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("the round still reports the account that failed: %v", err)
+	}
+	if !slices.Equal(seen[sub("a2")], []string{"a1"}) {
+		t.Fatalf("a1 is published before a2 starts reading: %v", seen[sub("a2")])
+	}
+	if !slices.Equal(seen[sub("a3")], []string{"a1"}) {
+		t.Fatalf("a1 is published before a3 starts reading, and failed a2 is not: %v", seen[sub("a3")])
+	}
+	if !slices.Equal(cat.written, []string{"a1", "a3"}) {
+		t.Fatalf("each account that read is published once, a3 after a2 failed: %v", cat.written)
+	}
+	if line := published(t, logs.String()); line["published"] != 2.0 || line["skipped_failed"] != 1.0 || line["skipped_unread"] != 0.0 {
+		t.Fatalf("published line: %v", line)
+	}
+}
+
 func TestRoundThatRunsOutOfTimePublishesWhatItRead(t *testing.T) {
 	src := &fleet{ids: []string{sub("a1"), sub("a2"), sub("a3")}, slow: map[string]bool{sub("a2"): true}}
 	cat := &hub{}
@@ -201,8 +239,8 @@ func TestRoundThatRunsOutOfTimePublishesWhatItRead(t *testing.T) {
 	if !strings.HasPrefix(src.reads[0], sub("a2")+" ") {
 		t.Fatalf("the next round starts where reading stopped: %v", src.reads)
 	}
-	if !slices.Equal(cat.written, []string{"a1", "a2", "a3"}) {
-		t.Fatalf("a whole round publishes every account: %v", cat.written)
+	if !slices.Equal(cat.written, []string{"a2", "a3", "a1"}) {
+		t.Fatalf("a whole round publishes every account once, in the order it reads them: %v", cat.written)
 	}
 }
 

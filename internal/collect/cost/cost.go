@@ -5,11 +5,11 @@
 // keeps, and writes each account's summary onto its entity. Between
 // rounds it hands the events the ledger saved to the estate's broker.
 //
-// A round writes onto the catalog every account whose months all read in
-// it, whatever another account did: an account that failed or was not
+// A round writes each account onto the catalog as soon as all its months
+// read, whatever another account did: an account that failed or was not
 // reached keeps what its entity held. Reading stops before the round's
-// time runs out and leaves the rest to publish, and the next round starts
-// at the account reading stopped at.
+// time runs out and leaves the rest to prune and report, and the next
+// round starts at the account reading stopped at.
 package cost
 
 import (
@@ -147,13 +147,19 @@ func New(store *ledger.Store, sources []ledger.Source, cat Catalog, sender event
 }
 
 // readReserve is the most of a round's time kept from reading for pruning
-// and publishing; a round keeps a tenth of its time, up to this.
+// and reporting; a round keeps a tenth of its time, up to this.
 const readReserve = 10 * time.Minute
 
 // reading is what a round's reading did, by provider and account.
 type reading struct {
+	// writes is what the catalog takes; none without a catalog.
+	writes catalog.Writes
+	// fresh is each account read and published, failed each account that
+	// did not read or did not publish.
 	fresh  map[string]bool
 	failed map[string]bool
+	// published counts the entities written.
+	published int
 	// stopped is true once reading ran out of its time.
 	stopped bool
 }
@@ -197,6 +203,9 @@ func (c *Collector) Round(ctx context.Context) error {
 	read, stop := readBudget(ctx)
 	defer stop()
 	r := reading{fresh: map[string]bool{}, failed: map[string]bool{}}
+	if c.catalog != nil {
+		r.writes = c.catalog.Writes()
+	}
 	var errs []error
 	for _, src := range c.sources {
 		if r.stopped {
@@ -212,16 +221,14 @@ func (c *Collector) Round(ctx context.Context) error {
 	} else if n > 0 {
 		c.log.InfoContext(ctx, "cost rows pruned", "rows", n, "before", oldest.Format("2006-01"))
 	}
-	if c.catalog != nil {
-		if err := c.publish(ctx, ids, now, r); err != nil {
-			errs = append(errs, err)
-		}
+	if err := c.report(ctx, now, r); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
 
 // readBudget is the part of the round's time reading may take: all but a
-// tenth of it, at most readReserve, kept to prune and publish.
+// tenth of it, at most readReserve, kept to prune and report.
 func readBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 	deadline, ok := ctx.Deadline()
 	if !ok {
@@ -232,9 +239,10 @@ func readBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 
 // readSource reads each account's months that are not final: this month,
 // last month, and up to perRound older ones, newest first, so a first
-// fill spreads over several rounds. It starts at the account the last
-// round stopped at, goes on past an account that fails, and stops when
-// read runs out of time while ctx has not.
+// fill spreads over several rounds, and publishes each account as soon as
+// its months read. It starts at the account the last round stopped at,
+// goes on past an account that fails, and stops when read runs out of
+// time while ctx has not.
 func (c *Collector) readSource(ctx, read context.Context, src ledger.Source, ids map[string]string, now time.Time, r *reading) error {
 	accounts, err := src.Accounts(read)
 	if err != nil {
@@ -251,7 +259,15 @@ func (c *Collector) readSource(ctx, read context.Context, src ledger.Source, ids
 		err := c.readAccount(read, src, acct, ids, now)
 		switch {
 		case err == nil:
+			n, err := c.publish(ctx, r.writes, ids, now, src.Provider(), acct.ID)
+			if err != nil {
+				r.failed[key] = true
+				errs = append(errs, err)
+				c.log.WarnContext(ctx, "cost account not published", "provider", src.Provider(), "account", acct.ID, "error", err)
+				continue
+			}
 			r.fresh[key] = true
+			r.published += n
 		case read.Err() != nil && ctx.Err() == nil:
 			c.resume[src.Provider()] = acct.ID
 			r.stopped = true
@@ -386,55 +402,73 @@ func (c *Collector) sendWaiting(ctx context.Context) {
 	}
 }
 
-// publish writes the summary and this month's forecast of each account
-// whose months all read this round onto its catalog entity. An account
-// that failed, or that reading did not reach, keeps what its entity held.
-func (c *Collector) publish(ctx context.Context, ids map[string]string, now time.Time, r reading) error {
-	writes := c.catalog.Writes()
+// publish writes one account's summary and this month's forecast onto
+// its catalog entity, and says how many entities it wrote. The write is
+// enrich mode and whole, so writing an account again is harmless.
+func (c *Collector) publish(ctx context.Context, writes catalog.Writes, ids map[string]string, now time.Time, provider, account string) (int, error) {
 	if writes.None() {
+		return 0, nil
+	}
+	current := ledger.MonthOf(now)
+	months, err := c.store.AccountMonths(ctx, ledger.Month{Time: current.AddDate(-1, 0, 0)}, account)
+	if err != nil {
+		return 0, fmt.Errorf("summary %s: %w", account, err)
+	}
+	var summaries []ledger.Summary
+	for _, s := range ledger.Summaries(months, current) {
+		if s.Provider == provider {
+			summaries = append(summaries, s)
+		}
+	}
+	if len(summaries) == 0 {
+		return 0, nil
+	}
+	forecasts := map[string]ledger.Forecast{}
+	if writes.Forecast {
+		days, err := c.store.Lines(ctx, ledger.Question{Within: ledger.Within{account}, Period: ledger.Period{From: current.Prev().Time, To: current.End()}, By: ledger.ByService, Daily: true})
+		if err != nil {
+			return 0, fmt.Errorf("forecast %s: %w", account, err)
+		}
+		forecasts[account] = ledger.Project(days, current, ledger.ByService, now)
+	}
+	entities := catalog.SummaryEntities(writes, summaries, forecasts, ids, now)
+	if len(entities) == 0 {
+		return 0, nil
+	}
+	currency := summaries[0].Currency
+	if currency == "" {
+		currency = "USD"
+	}
+	if err := c.catalog.Write(ctx, entities, catalog.CostFields(writes, currency), now); err != nil {
+		return 0, fmt.Errorf("publish %s: %w", account, err)
+	}
+	return len(entities), nil
+}
+
+// report logs what the round published and why each other account in the
+// ledger was not: it failed, or reading did not reach it.
+func (c *Collector) report(ctx context.Context, now time.Time, r reading) error {
+	if r.writes.None() {
 		return nil
 	}
 	current := ledger.MonthOf(now)
-	months, err := c.store.AccountMonths(ctx, ledger.Month{Time: current.AddDate(-1, 0, 0)})
+	months, err := c.store.AccountMonths(ctx, ledger.Month{Time: current.AddDate(-1, 0, 0)}, "")
 	if err != nil {
 		return err
 	}
-	var errs []error
-	var summaries []ledger.Summary
-	forecasts := map[string]ledger.Forecast{}
-	currency := "USD"
 	failed, unread := 0, 0
 	for _, s := range ledger.Summaries(months, current) {
-		if s.Currency != "" {
-			currency = s.Currency
-		}
 		key := accountKey(s.Provider, s.Account)
-		if !r.fresh[key] {
-			if r.failed[key] {
-				failed++
-			} else {
-				unread++
-			}
-			continue
+		switch {
+		case r.fresh[key]:
+		case r.failed[key]:
+			failed++
+		default:
+			unread++
 		}
-		if writes.Forecast {
-			days, err := c.store.Lines(ctx, ledger.Question{Within: ledger.Within{s.Account}, Period: ledger.Period{From: current.Prev().Time, To: current.End()}, By: ledger.ByService, Daily: true})
-			if err != nil {
-				errs = append(errs, fmt.Errorf("forecast %s: %w", s.Account, err))
-				failed++
-				continue
-			}
-			forecasts[s.Account] = ledger.Project(days, current, ledger.ByService, now)
-		}
-		summaries = append(summaries, s)
 	}
-	entities := catalog.SummaryEntities(writes, summaries, forecasts, ids, now)
-	if err := c.catalog.Write(ctx, entities, catalog.CostFields(writes, currency), now); err != nil {
-		errs = append(errs, err)
-		entities = nil
-	}
-	c.log.InfoContext(ctx, "cost accounts published", "published", len(entities), "skipped_failed", failed, "skipped_unread", unread, "reading_stopped", r.stopped)
-	return errors.Join(errs...)
+	c.log.InfoContext(ctx, "cost accounts published", "published", r.published, "skipped_failed", failed, "skipped_unread", unread, "reading_stopped", r.stopped)
+	return nil
 }
 
 func (c *Collector) register() error {

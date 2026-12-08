@@ -467,12 +467,13 @@ type AccountMonth struct {
 	Final     bool
 }
 
-// AccountMonths sums every account's months from a month on.
-func (s *Store) AccountMonths(ctx context.Context, from Month) ([]AccountMonth, error) {
+// AccountMonths sums an account's months from a month on, or every
+// account's when account is empty.
+func (s *Store) AccountMonths(ctx context.Context, from Month, account string) ([]AccountMonth, error) {
 	rs, err := s.db.QueryContext(ctx, `SELECT r.provider, r.sub_account_id, date_trunc('month', r.charge_period_start)::date, SUM(r.billed_cost), SUM(r.effective_cost), MAX(r.billing_currency), COALESCE(bool_and(m.final), false)
 FROM cost_rows r LEFT JOIN cost_months m ON m.provider = r.provider AND m.sub_account_id = r.sub_account_id AND m.month = date_trunc('month', r.charge_period_start)::date
-WHERE r.charge_period_start >= $1
-GROUP BY 1, 2, 3 ORDER BY 2, 3`, from.Time)
+WHERE r.charge_period_start >= $1 AND ($2 = '' OR r.sub_account_id = $2)
+GROUP BY 1, 2, 3 ORDER BY 2, 3`, from.Time, account)
 	if err != nil {
 		return nil, err
 	}
