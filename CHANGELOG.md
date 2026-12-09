@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.19.0](https://github.com/orchard-suite/tally/compare/v1.18.6...v1.19.0) (2026-12-09)
+
+### Features
+
+* **tally:** say what a job burns of claude limits ([51d24b5](https://github.com/orchard-suite/tally/commit/51d24b5a408b70e0e3a72dfb6e3c24fc3fa4341d))
+
 ## [1.18.6](https://github.com/orchard-suite/tally/compare/v1.18.5...v1.18.6) (2026-12-08)
 
 ### Bug Fixes
