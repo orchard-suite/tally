@@ -26,13 +26,16 @@ type provider struct {
 	// homeEnv points the CLI at an account's folder instead of its default.
 	homeEnv string
 	read    func(ctx context.Context, a Account) ([]Limit, error)
+	// id is the provider's own id for the account in a home, as its
+	// clients name it in their own metrics; nil when it has none.
+	id func(home string) string
 	// login is the CLI's sign-in for a terminal with no browser.
 	login func(a Account) []string
 }
 
 var providers = []provider{
 	{
-		name: "claude", homeEnv: "CLAUDE_CONFIG_DIR", read: readClaude,
+		name: "claude", homeEnv: "CLAUDE_CONFIG_DIR", read: readClaude, id: claudeAccountID,
 		login: func(a Account) []string { return []string{"claude", "auth", "login", "--claudeai", "--email", a.Email} },
 	},
 	{
@@ -112,5 +115,9 @@ const commandWaitDelay = 2 * time.Second
 func (a Account) read(ctx context.Context) Reading {
 	p, _ := providerNamed(a.Provider)
 	limits, err := p.read(ctx, a)
-	return Reading{Account: a, Limits: limits, Err: err}
+	r := Reading{Account: a, Limits: limits, Err: err}
+	if p.id != nil {
+		r.ID = p.id(a.Home)
+	}
+	return r
 }

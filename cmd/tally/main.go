@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -51,6 +53,10 @@ tally ship                    post this machine's agent usage to tally, every mi
 tally ship once               one round, then stop
 tally ship reset              withdraw everything this machine posted and forget its place (stop the shipper first)
 tally ship cost <run>         print what one agent run cost, of what this machine posted, as a Vantage run record holds it
+tally burn --model <m> --tokens <n> [--runs <n>] [--json]
+                              what a job takes of each Claude limit window; --input, --output, --cache-read, and
+                              --cache-write give the split in place of --tokens, and --run <run> names one of
+                              this machine's runs in place of a model
 tally ` + "`check`, `login`, `logout`" + `: the subscriptions collector's commands, as usage-probe had them:
 ` + subscriptions.Help
 
@@ -64,6 +70,13 @@ func main() {
 	if len(args) >= 1 && args[0] == "ship" {
 		if err := runShip(ctx, log, args[1:]); err != nil {
 			log.Error("tally ship stopped", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(args) >= 1 && args[0] == "burn" {
+		if err := runBurn(ctx, args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "tally burn:", err)
 			os.Exit(1)
 		}
 		return
@@ -386,6 +399,48 @@ func shipCost(ctx context.Context, run string) error {
 		return err
 	}
 	return json.NewEncoder(os.Stdout).Encode(c)
+}
+
+// runBurn is `tally burn`: what a job takes of each Claude limit window, as
+// this machine's tally answers it.
+func runBurn(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("burn", flag.ContinueOnError)
+	q := url.Values{}
+	for name, usage := range map[string]string{
+		"model":       "the model, such as claude-sonnet-5-5",
+		"tokens":      "the job's tokens as a total",
+		"input":       "fresh input tokens",
+		"output":      "output tokens",
+		"cache-read":  "cache-read tokens",
+		"cache-write": "cache-write tokens",
+		"run":         "one of this machine's runs, in place of a model",
+		"runs":        "how many times the job runs",
+	} {
+		fs.Func(name, usage, func(v string) error {
+			q.Set(strings.ReplaceAll(name, "-", "_"), v)
+			return nil
+		})
+	}
+	asJSON := fs.Bool("json", false, "print the answer as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected %q", fs.Arg(0))
+	}
+	base, token, err := ship.CostConfig()
+	if err != nil {
+		return err
+	}
+	a, err := ship.Burn(ctx, base, token, q)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(os.Stdout).Encode(a)
+	}
+	ship.WriteBurn(os.Stdout, a)
+	return nil
 }
 
 func env(key, fallback string) string {

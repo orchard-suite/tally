@@ -393,6 +393,70 @@ paths:
               schema: { $ref: "#/components/schemas/Headroom" }
         "401": { $ref: "#/components/responses/UnknownToken" }
         "502": { $ref: "#/components/responses/PoolsUnread" }
+  /v1/burn:
+    get:
+      operationId: getBurn
+      tags: [usage]
+      summary: What a job takes of each Claude limit window
+      description: |
+        What a job of one model and its tokens, or one of the machine's
+        shipped runs, takes of each Claude plan's limit windows, run once
+        or many times. Tally fits each plan's window from its accounts'
+        readings and the list price of the tokens each account spent
+        between them, over four weeks, so a token counts only against the
+        account that spent it. List price is only the scale; it is never
+        a bill. A window kept for one model counts only that model's part.
+        Tokens given as a total are spread by the estate's own split for
+        the model over the last week. Answered on the session port to a
+        person and on the API port to a machine's shipping token; only a
+        machine can name a run, and only its own. Only served when
+        Prometheus and the agents collector are on.
+      security:
+        - frontDoor: []
+        - shipToken: []
+      parameters:
+        - name: model
+          in: query
+          description: The model, such as claude-sonnet-5-5. Not with run.
+          schema: { type: string }
+        - name: tokens
+          in: query
+          description: The job's tokens as a total, spread by the estate's own split for the model.
+          schema: { type: number, minimum: 0 }
+        - name: input
+          in: query
+          description: Fresh input tokens, not with tokens.
+          schema: { type: number, minimum: 0 }
+        - name: output
+          in: query
+          description: Output tokens, not with tokens.
+          schema: { type: number, minimum: 0 }
+        - name: cache_read
+          in: query
+          description: Cache-read tokens, not with tokens.
+          schema: { type: number, minimum: 0 }
+        - name: cache_write
+          in: query
+          description: Cache-write tokens, not with tokens.
+          schema: { type: number, minimum: 0 }
+        - name: run
+          in: query
+          description: One of the machine's runs, as a Vantage run id, in place of a model and its tokens. API port only.
+          schema: { type: string }
+        - name: runs
+          in: query
+          description: How many times the job runs. One when left out.
+          schema: { type: number, exclusiveMinimum: 0 }
+      responses:
+        "200":
+          description: What the job takes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Burn" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnknownToken" }
+        "404": { $ref: "#/components/responses/AgentsOff" }
+        "502": { $ref: "#/components/responses/PoolsUnread" }
   /v1/gateway/keys:
     get:
       operationId: listGatewayKeys
@@ -1632,6 +1696,68 @@ components:
         unpriced:
           type: array
           items: { type: string }
+    Burn:
+      type: object
+      required: [runs, mix, models, list_price, currency, hour_share, limits, unpriced]
+      properties:
+        runs: { type: number }
+        mix: { type: string, enum: [given, estate, run], description: Where the split of tokens by kind came from. }
+        models:
+          type: array
+          description: One run's tokens and list price, by model.
+          items: { $ref: "#/components/schemas/BurnModel" }
+        list_price: { type: number, description: Every run at list price. The scale the limits are fitted on, never a bill. }
+        currency: { type: string }
+        hour_share: { type: number, description: The share of cache writes priced as kept for an hour. }
+        limits:
+          type: array
+          description: Each plan's windows the job's models count against, the shortest window first.
+          items: { $ref: "#/components/schemas/BurnShare" }
+        unpriced:
+          type: array
+          description: Models the estate ran that the price table lacks; their tokens are left out of every fit.
+          items: { type: string }
+    BurnModel:
+      type: object
+      required: [model, tokens, list_price]
+      properties:
+        model: { type: string }
+        tokens: { $ref: "#/components/schemas/BurnTokens" }
+        list_price: { type: number }
+    BurnTokens:
+      type: object
+      required: [input, output, cache_read, cache_write]
+      properties:
+        input: { type: number }
+        output: { type: number }
+        cache_read: { type: number }
+        cache_write: { type: number }
+    BurnShare:
+      type: object
+      required: [plan, window, accounts, per_dollar, low, high, evidence, percent, percent_low, percent_high]
+      properties:
+        plan: { type: string }
+        window: { type: string }
+        scope: { type: string, description: The model the window is kept for; absent for every model. }
+        accounts:
+          type: array
+          description: The plan's accounts the window was fitted on.
+          items: { type: string }
+        per_dollar: { type: number, description: Points of one account's window one list-price dollar moves. }
+        low: { type: number }
+        high: { type: number, description: With low, the range per_dollar is likely in. }
+        evidence:
+          type: object
+          required: [dollars, points, days, from, to]
+          properties:
+            dollars: { type: number }
+            points: { type: number }
+            days: { type: integer }
+            from: { type: string, format: date-time }
+            to: { type: string, format: date-time }
+        percent: { type: number, description: Points of one account's window the job takes, every run counted. }
+        percent_low: { type: number }
+        percent_high: { type: number }
     Headroom:
       type: object
       required: [provider, rotating, usable, used, binding, bounds]

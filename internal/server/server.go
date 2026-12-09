@@ -104,6 +104,10 @@ type Server struct {
 	poolsMu   sync.Mutex
 	poolsAt   time.Time
 	poolsData []pool.Pool
+
+	burnMu   sync.Mutex
+	burnAt   time.Time
+	burnData burnFit
 }
 
 // New builds the server. It refuses a role that is not a bare role.
@@ -170,6 +174,7 @@ func (s *Server) Session() http.Handler {
 	handle("GET /v1/agents/spend", s.agentSpend)
 	handle("GET /v1/agents/orchestration", s.agentOrchestration)
 	handle("GET /v1/pools", s.pools)
+	handle("GET /v1/burn", s.burnPerson)
 	handle("GET /v1/gateway/keys", s.gatewayKeys)
 	handle("GET /v1/cost/days", s.costDays)
 	handle("GET /v1/cost/forecast", s.costForecast)
@@ -195,6 +200,7 @@ func (s *Server) API() http.Handler {
 		mux.HandleFunc("POST /v1/usage", s.cfg.Agents.Ingest)
 		mux.HandleFunc("DELETE /v1/usage", s.cfg.Agents.Withdraw)
 		mux.HandleFunc("GET /v1/machine/headroom", s.machineHeadroom)
+		mux.HandleFunc("GET /v1/burn", s.burnMachine)
 		mux.HandleFunc("GET /v1/runs/{run}", s.cfg.Agents.RunPrice)
 		mux.HandleFunc("GET /v1/views/{view}", s.cfg.Agents.View)
 	}

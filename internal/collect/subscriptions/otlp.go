@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ const (
 	metricResets  = "llm_quota_resets_at_seconds"
 	metricSuccess = "llm_quota_probe_success"
 	metricFailure = "llm_quota_probe_failure"
+	metricAccount = "llm_account_info"
 
 	metricActive      = "llm_rotation_active"
 	metricExhausted   = "llm_rotation_exhausted"
@@ -85,6 +87,7 @@ func buildPayload(readings []Reading, rot *rotationReport, now time.Time) ([]byt
 	resets := otlpMetric{Name: metricResets, Description: "When a subscription usage limit resets, in unix seconds."}
 	success := otlpMetric{Name: metricSuccess, Description: "1 when the account's CLI answered the read on this run, 0 when it failed."}
 	failure := otlpMetric{Name: metricFailure, Description: "1 for why the account's read failed on this run: signed_out, wrong_account, or read_failed."}
+	info := otlpMetric{Name: metricAccount, Description: "1 for each account, with the provider's own id for it, as the provider's clients name the account in their own metrics."}
 	for _, r := range readings {
 		account := []otlpKV{kv("provider", r.Account.Provider), kv("account", r.Account.Email)}
 		ok := 1.0
@@ -93,6 +96,9 @@ func buildPayload(readings []Reading, rot *rotationReport, now time.Time) ([]byt
 			failure.Gauge.DataPoints = append(failure.Gauge.DataPoints, otlpPoint{Attributes: append(account, kv("reason", reason(r.Err))), TimeUnixNano: ts, AsDouble: 1})
 		}
 		success.Gauge.DataPoints = append(success.Gauge.DataPoints, otlpPoint{Attributes: account, TimeUnixNano: ts, AsDouble: ok})
+		if r.ID != "" {
+			info.Gauge.DataPoints = append(info.Gauge.DataPoints, otlpPoint{Attributes: append(slices.Clone(account), kv("account_id", r.ID)), TimeUnixNano: ts, AsDouble: 1})
+		}
 		for _, l := range r.Limits {
 			attrs := []otlpKV{
 				kv("provider", l.Provider), kv("account", l.Account), kv("plan", l.Plan),
@@ -137,7 +143,7 @@ func buildPayload(readings []Reading, rot *rotationReport, now time.Time) ([]byt
 		exhausted.Gauge.DataPoints = append(exhausted.Gauge.DataPoints, otlpPoint{Attributes: []otlpKV{kv("provider", rot.Provider)}, TimeUnixNano: ts, AsDouble: v})
 	}
 	var metrics []otlpMetric
-	for _, m := range []otlpMetric{used, resets, success, failure, activeM, exhausted, rank, pinnedM, freeAt, preferredAt} {
+	for _, m := range []otlpMetric{used, resets, success, failure, info, activeM, exhausted, rank, pinnedM, freeAt, preferredAt} {
 		if len(m.Gauge.DataPoints) > 0 {
 			metrics = append(metrics, m)
 		}

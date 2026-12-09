@@ -346,3 +346,47 @@ func TestAPinnedAccountSignedInSinceTheRoundIsReadBeforeThePick(t *testing.T) {
 		t.Fatalf("withReading did not replace the account's reading: %+v", again)
 	}
 }
+
+func TestPayloadNamesEachAccountsID(t *testing.T) {
+	known := Account{Provider: "claude", Email: "a@example.org"}
+	unknown := Account{Provider: "claude", Email: "b@example.org"}
+	readings := []Reading{
+		{Account: known, ID: "0b6c1f7e-0000-4000-8000-000000000001", Err: errSignedOut},
+		{Account: unknown},
+	}
+	raw, _ := buildPayload(readings, nil, time.Unix(1795000000, 0))
+	var body payloadBody
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatal(err)
+	}
+	var info []otlpPoint
+	for _, m := range body.ResourceMetrics[0].ScopeMetrics[0].Metrics {
+		if m.Name == metricAccount {
+			info = m.Gauge.DataPoints
+		}
+	}
+	if len(info) != 1 {
+		t.Fatalf("account info = %+v, want one point for the account with an id", info)
+	}
+	a := attrs(info[0])
+	if a["account"] != known.Email || a["provider"] != "claude" || a["account_id"] != readings[0].ID || info[0].AsDouble != 1 {
+		t.Errorf("account info = %v %v", a, info[0].AsDouble)
+	}
+}
+
+func TestClaudeAccountIDReadsTheProfile(t *testing.T) {
+	home := t.TempDir()
+	if got := claudeAccountID(home); got != "" {
+		t.Errorf("no profile: id = %q", got)
+	}
+	profile := `{"oauthAccount":{"accountUuid":"0b6c1f7e-0000-4000-8000-000000000001","planDisplayName":"Ultra"}}`
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(profile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := claudeAccountID(home); got != "0b6c1f7e-0000-4000-8000-000000000001" {
+		t.Errorf("id = %q", got)
+	}
+	if got := claudePlanName(home); got != "ultra" {
+		t.Errorf("plan = %q", got)
+	}
+}

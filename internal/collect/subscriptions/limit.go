@@ -20,8 +20,11 @@ type Limit struct {
 // Reading is what one account's CLI said on one run.
 type Reading struct {
 	Account Account
-	Limits  []Limit
-	Err     error
+	// ID is the provider's own id for the account, read from its home
+	// whether or not the limits read; empty when it keeps none.
+	ID     string
+	Limits []Limit
+	Err    error
 }
 
 // Why a read failed, as the `reason` label of llm_quota_probe_failure.

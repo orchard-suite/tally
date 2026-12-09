@@ -72,6 +72,15 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   from its last reply to their next prompt, and a person's hours run from
   their first prompt that started work to their last; a person is a
   machine's owner, so it is the detail tier's.
+- `internal/burn` is what a job takes of each Claude plan's limit
+  windows (`GET /v1/burn`, `tally burn`), pure. `Fit` rates each plan's
+  window in points per list-price dollar, from each account's readings and
+  the tokens that account spent between them (Claude Code's own metrics by
+  `user_account_uuid`, matched to `llm_account_info`); a span counts only
+  after the first token known by account and only when its window did not
+  reset. `Estimate` prices a job against the rates; a window kept for one
+  model counts only that model's part. `internal/server/burn.go` reads
+  Prometheus and the store for it, and reuses a fit for a quarter hour.
 - `internal/estate/reconcile.go` lines AI up through three lenses, each
   the truth for one thing: the bill for what was paid, the gateway for
   what was used, the shippers for what it was for. Nothing below the bill
@@ -205,7 +214,7 @@ or judged. Tests that
   catalog; the app never writes it itself.
 - `internal/server` answers on two ports. The session port (8080) is the
   board, `GET /v1/costs`, `GET /v1/agents`, `GET /v1/agents/days`,
-  `GET /v1/agents/spend`, `GET /v1/agents/orchestration`, `GET /v1/pools`,
+  `GET /v1/agents/spend`, `GET /v1/agents/orchestration`, `GET /v1/pools`, `GET /v1/burn`,
   `GET /v1/gateway/keys`, and the
   browser telemetry relay; it trusts the front door's `X-Forwarded-Email`
   and `X-Forwarded-Groups`, so only Traefik may reach it. The API port
@@ -214,6 +223,8 @@ or judged. Tests that
   `GET /v1/cost/days`, `GET /v1/cost/forecast`, `GET /v1/cost/diff`,
   `GET /v1/cost/explain`, and `GET /v1/cost/months`
   and the MCP tools at `/mcp` to a cost token,
+  `GET /v1/burn`, what a job takes of each Claude limit window (also on
+  the session port, where no run can be named),
   `GET /v1/machine/headroom`, what an app on a machine can draw on
   (`pool.Machine`: the rotation, the pools that apply to its models, and
   one number for how close it is to nothing), and `GET /v1/runs/{run}`,

@@ -627,3 +627,19 @@ GROUP BY 1, 2, 3`, from.Unix(), to.Unix())
 	}
 	return out, r.Err()
 }
+
+// HourShare is the share of cache writes, of every model and machine, kept
+// for an hour rather than five minutes, from from up to to; false with no
+// cache writes in the span.
+func (s *Store) HourShare(ctx context.Context, from, to time.Time) (float64, bool, error) {
+	var short, hour sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT sum(cache_write_5m), sum(cache_write_1h) FROM usage WHERE minute >= ? AND minute < ?`, from.Unix(), to.Unix()).Scan(&short, &hour)
+	if err != nil {
+		return 0, false, err
+	}
+	total := short.Int64 + hour.Int64
+	if total <= 0 {
+		return 0, false, nil
+	}
+	return float64(hour.Int64) / float64(total), true, nil
+}

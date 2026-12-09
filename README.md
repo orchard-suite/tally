@@ -21,7 +21,7 @@ turns on from configuration, so it fits any organization.
 | `billed` | `ORRERY_URL` with `ORRERY_READ_TOKEN`, an Orrery access token that reads | The bill month by month, as the estate's billing pipeline pushes it into Orrery: each `finops_billing_period`'s AI, the part of it billed for model use (`ai_models_cents`, when the pipeline writes it), and whole usage, and each `finops_program_portfolio_cost`'s AI by program. A month appears once the pipeline has run it, after the month closes | `tally.billed.ai`, `tally.billed.usage` for the newest billed month |
 | `gateway` | `GATEWAY_WORKSPACE`, the id of the Log Analytics workspace an AI gateway's token metrics land in, read with the Azure identity | What the gateway measured: every key's tokens and requests by day, product tier, and model, from its `llm-emit-token-metric` and `ai-request` metrics in `AppMetrics`, over this month and the `GATEWAY_MONTHS` (6) before it. A Claude model's prompt tokens leave out the cache and every other model's include it; both become input, cache reads, and cache writes as agent work counts them | `tally.gateway.tokens` (this month) by `model` and `kind`; `tally.gateway.requests` by `model`. A key is never a label |
 | `vantage` | `VANTAGE_URL` with `VANTAGE_TOKEN`, a hub token whose person sees every item the estate's agents work, and the `agents` collector on | A Vantage hub's change feed (`GET /api/v1/changes`) from where it left off: each claim a run made, with its run id, item, and agent; then each claimed item's scope (read again a day later, or when the item is scoped again) and the scope tree. Kept in the agent store | Feeds spend by item, program, and department below |
-| `subscriptions` | `USAGE_PROBE_ACCOUNTS` | The usage limits of every signed-in AI subscription account, through the provider's CLI, and the Claude build-account rotation. This is usage-probe, moved whole; see below. | `llm_quota_*` and `llm_rotation_*`, pushed under the service name `usage-probe` |
+| `subscriptions` | `USAGE_PROBE_ACCOUNTS` | The usage limits of every signed-in AI subscription account, through the provider's CLI, and the Claude build-account rotation. This is usage-probe, moved whole; see below. | `llm_quota_*`, `llm_rotation_*`, and `llm_account_info`, pushed under the service name `usage-probe` |
 | `runners` | `PROMETHEUS_URL` with `RUNNERS_NAMESPACE` (where the job pods run) and `RUNNERS_FORGE` (`github` for Actions Runner Controller, `gitlab` for GitLab's Kubernetes executor); `RUNNERS_NODES` (a pattern naming the pool's own nodes, such as `aks-ci-.*`) with `RUNNERS_NODE_PRICE` (one node an hour) when the pool has its own nodes; `GITLAB_URL` and `GITLAB_TOKEN` (`read_api`) to name GitLab projects | Over `RUNNERS_WINDOW` (7d): each repository's job pods, how long they ran and what CPU and memory they requested (sidecars included), the repository named from the runner set's listener gauges or the GitLab project; and the pool: its own nodes' hours, or its namespace's average share of the cluster's requests; every question that reads pods comes in six-hour slices of the window | Feeds the CI view below |
 | `cost` | `COST_DATABASE_URL` (a Postgres database of tally's own) and at least one cloud: `COST_AZURE=on` with the Azure identity's environment | Each account's cost as daily rows down to the meter, in FOCUS columns, kept for 13 months or more; see The cost ledger | `tally.cost.rows` by `mapped`, `tally.cost.events.waiting` |
 | `actions` | `GITHUB_BILLING` (`user:<name>,org:<name>,...`) with `GITHUB_BILLING_TOKEN`, a token that reads those accounts' billing | GitHub's billing usage for Actions, by day, repository, and SKU, this month and last, every `GITHUB_BILLING_INTERVAL` (2h): minutes, list price, and what is owed after included minutes | Feeds the CI view below |
@@ -212,6 +212,33 @@ same as JSON. An app on a machine asks the API
 port `GET /v1/machine/headroom?model=opus` with the machine's shipping
 token: whether a build account can run now, every limit that applies to
 the models it runs, and one number for how close it is to nothing.
+
+#### What a job burns
+
+`GET /v1/burn` answers what a job takes of each Claude plan's limit
+windows: the session, the week, and a week kept for one model. A limit
+weighs tokens the way list price does, by model and by kind, so tally
+fits each plan's window from four weeks of its accounts' readings and the
+list price of the tokens each account spent between them. A token counts
+only against the account that spent it: the subscriptions collector
+exports each account's own id (`llm_account_info`), and Claude Code's
+token metrics carry the same id as `user_account_uuid`, which the
+estate's collector must keep. Cache writes are priced by the estate's own
+share of hour-long writes, from the shippers' buckets. Each window's rate
+comes with a range: the middle half of its days' own rates, or a point of
+rounding either way with fewer than three days. List price is only the
+scale, never a bill.
+
+Ask with a model and its tokens, split by kind or as a total (spread by
+the estate's own split for the model over the last week), times any
+number of runs; a machine can name one of its own runs instead. A person
+asks the session port, a machine the API port with its shipping token:
+
+```bash
+tally burn --model claude-sonnet-5-5 --tokens 7800 --runs 4973
+tally burn --model claude-opus-5-5 --input 20000 --cache-read 900000 --output 15000 --json
+tally burn --run <run> --runs 10
+```
 
 ```bash
 make install-ship TALLY_URL=https://tally.example.com   # this Mac: build into ~/.local/bin, (re)start the launch agent tally.ship (SHIP_LABEL)

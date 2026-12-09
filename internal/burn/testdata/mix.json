@@ -1,0 +1,7 @@
+{"status":"success","data":{"resultType":"vector","result":[
+ {"metric":{"model":"claude-sonnet-5-5","type":"input"},"value":[1795000000,"100"]},
+ {"metric":{"model":"claude-sonnet-5-5-20261001","type":"cacheRead"},"value":[1795000000,"700"]},
+ {"metric":{"model":"claude-sonnet-5-5","type":"cacheCreation"},"value":[1795000000,"150"]},
+ {"metric":{"model":"claude-sonnet-5-5","type":"output"},"value":[1795000000,"50"]},
+ {"metric":{"model":"claude-fable-5-2","type":"input"},"value":[1795000000,"9999"]}
+]}}

@@ -231,3 +231,28 @@ func TestStoreKeepsLinksAndARunsRows(t *testing.T) {
 		t.Fatalf("links %+v", l)
 	}
 }
+
+func TestHourShareIsTheEstatesSplitOfCacheWrites(t *testing.T) {
+	ctx := context.Background()
+	s, err := OpenStore(filepath.Join(t.TempDir(), "agents.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	at := time.Date(2026, 11, 20, 15, 5, 0, 0, time.UTC)
+	if _, ok, err := s.HourShare(ctx, at.Add(-time.Hour), at.Add(time.Hour)); err != nil || ok {
+		t.Fatalf("no writes has no share: %v %v", ok, err)
+	}
+	b := Batch{Buckets: []Bucket{
+		{Conversation: "claude:a", Model: "claude-opus-5-5", Minute: at, Tokens: Tokens{CacheWrite5m: 10, CacheWrite1h: 70}},
+		{Conversation: "claude:b", Model: "claude-sonnet-5-5", Minute: at, Tokens: Tokens{CacheWrite5m: 10, CacheWrite1h: 10}},
+		{Conversation: "claude:c", Model: "claude-sonnet-5-5", Minute: at.Add(-2 * time.Hour), Tokens: Tokens{CacheWrite5m: 1000}},
+	}}
+	if err := s.Apply(ctx, "m1", b, at); err != nil {
+		t.Fatal(err)
+	}
+	share, ok, err := s.HourShare(ctx, at.Add(-time.Hour), at.Add(time.Hour))
+	if err != nil || !ok || share != 0.8 {
+		t.Fatalf("share = %v %v %v, want 0.8 of the span's writes", share, ok, err)
+	}
+}

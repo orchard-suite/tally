@@ -76,10 +76,10 @@ type Limit struct {
 	ResetsAt time.Time
 }
 
-// applies is true when a limit kept for scope bounds agents that run
+// Applies is true when a limit kept for scope bounds agents that run
 // models: an account-wide limit always does, a model's own only when the
 // agents run that model.
-func applies(scope string, models []string) bool {
+func Applies(scope string, models []string) bool {
 	if scope == "" {
 		return true
 	}
@@ -94,7 +94,7 @@ func applies(scope string, models []string) bool {
 func Machine(provider string, models []string, pools []Pool, rot Rotation) Headroom {
 	h := Headroom{Provider: provider, Rotating: rot.On, Usable: !rot.Exhausted, Bounds: []Bound{}}
 	for _, p := range pools {
-		if p.Provider != provider || !applies(p.Scope, models) || p.Capacity <= 0 {
+		if p.Provider != provider || !Applies(p.Scope, models) || p.Capacity <= 0 {
 			continue
 		}
 		b := Bound{Window: p.Window, Scope: p.Scope, Of: "pool", Used: clamp((p.Capacity - p.Remaining) / p.Capacity),
@@ -120,7 +120,7 @@ func Machine(provider string, models []string, pools []Pool, rot Rotation) Headr
 		h.Binding = fmt.Sprintf("%.0f%% of the %s pool used (%d accounts)", t.Used*100, name(provider, t), t.Accounts)
 	}
 	for _, l := range rot.Limits {
-		if !applies(l.Scope, models) {
+		if !Applies(l.Scope, models) {
 			continue
 		}
 		b := Bound{Window: l.Window, Scope: l.Scope, Of: "account", Used: clamp(l.Percent / 100)}

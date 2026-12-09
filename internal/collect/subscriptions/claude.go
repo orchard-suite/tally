@@ -51,25 +51,36 @@ func readClaude(ctx context.Context, a Account) ([]Limit, error) {
 	return parseClaudeUsage(raw, a.Email, cmp.Or(claudePlanName(a.Home), status.SubscriptionType))
 }
 
-// claudePlanName is the plan's name as Claude shows it to the person, such
-// as ultra, lowercased; empty when the CLI has not stored one. The CLI's
-// subscription type cannot tell Ultra from Max: it says max for both. The
-// name comes from the profile the CLI keeps in its own config file, never
-// from the credential file beside it.
-func claudePlanName(home string) string {
+// claudeProfile is the account's profile as the CLI keeps it in its own
+// config file, never in the credential file beside it.
+type claudeProfile struct {
+	OAuthAccount struct {
+		AccountUUID     string `json:"accountUuid"`
+		PlanDisplayName string `json:"planDisplayName"`
+	} `json:"oauthAccount"`
+}
+
+func readClaudeProfile(home string) claudeProfile {
+	var p claudeProfile
 	raw, err := os.ReadFile(filepath.Join(home, ".claude.json"))
 	if err != nil {
-		return ""
+		return p
 	}
-	var config struct {
-		OAuthAccount struct {
-			PlanDisplayName string `json:"planDisplayName"`
-		} `json:"oauthAccount"`
-	}
-	if json.Unmarshal(raw, &config) != nil {
-		return ""
-	}
-	return strings.ToLower(strings.TrimSpace(config.OAuthAccount.PlanDisplayName))
+	_ = json.Unmarshal(raw, &p)
+	return p
+}
+
+// claudePlanName is the plan's name as Claude shows it to the person, such
+// as ultra, lowercased; empty when the CLI has not stored one. The CLI's
+// subscription type cannot tell Ultra from Max: it says max for both.
+func claudePlanName(home string) string {
+	return strings.ToLower(strings.TrimSpace(readClaudeProfile(home).OAuthAccount.PlanDisplayName))
+}
+
+// claudeAccountID is the account's own id, the one Claude Code puts on its
+// token metrics as user.account_uuid; empty when the CLI has not stored one.
+func claudeAccountID(home string) string {
+	return strings.TrimSpace(readClaudeProfile(home).OAuthAccount.AccountUUID)
 }
 
 // claudeUsage sends the get_usage control request over stream-json and
