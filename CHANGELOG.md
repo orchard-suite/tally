@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.19.1](https://github.com/orchard-suite/tally/compare/v1.19.0...v1.19.1) (2026-12-09)
+
+### Bug Fixes
+
+* **tally:** machines ask burn at /v1/machine/burn ([f480d81](https://github.com/orchard-suite/tally/commit/f480d810c95cf31e7a9b23bdb34663bb280f67c6))
+
 ## [1.19.0](https://github.com/orchard-suite/tally/compare/v1.18.6...v1.19.0) (2026-12-09)
 
 ### Features
