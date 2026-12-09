@@ -73,7 +73,7 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   their first prompt that started work to their last; a person is a
   machine's owner, so it is the detail tier's.
 - `internal/burn` is what a job takes of each Claude plan's limit
-  windows (`GET /v1/burn`, `tally burn`), pure. `Fit` rates each plan's
+  windows (`GET /v1/burn`, `GET /v1/machine/burn`, `tally burn`), pure. `Fit` rates each plan's
   window in points per list-price dollar, from each account's readings and
   the tokens that account spent between them (Claude Code's own metrics by
   `user_account_uuid`, matched to `llm_account_info`); a span counts only
@@ -223,8 +223,9 @@ or judged. Tests that
   `GET /v1/cost/days`, `GET /v1/cost/forecast`, `GET /v1/cost/diff`,
   `GET /v1/cost/explain`, and `GET /v1/cost/months`
   and the MCP tools at `/mcp` to a cost token,
-  `GET /v1/burn`, what a job takes of each Claude limit window (also on
-  the session port, where no run can be named),
+  `GET /v1/machine/burn`, what a job takes of each Claude limit window,
+  or one of the machine's runs (a person asks `GET /v1/burn` on the
+  session port, and names no run),
   `GET /v1/machine/headroom`, what an app on a machine can draw on
   (`pool.Machine`: the rotation, the pools that apply to its models, and
   one number for how close it is to nothing), and `GET /v1/runs/{run}`,

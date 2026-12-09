@@ -120,6 +120,7 @@ func TestFitSkipsResetsAndSpansBeforeSince(t *testing.T) {
 		{Account: "a@example.org", Model: "claude-sonnet-5-5", At: step(1), Dollars: 100},
 		{Account: "a@example.org", Model: "claude-sonnet-5-5", At: step(2), Dollars: 100},
 		{Account: "a@example.org", Model: "claude-sonnet-5-5", At: step(3), Dollars: 10},
+		{Account: "b@example.org", Model: "claude-sonnet-5-5", At: step(3), Dollars: 40},
 	}
 	limits := []Limit{{Account: "a@example.org", Plan: "ultra", Window: "weekly",
 		Used: []promapi.Point{{Time: step(0), Value: 90}, {Time: step(1), Value: 95}, {Time: step(2), Value: 3}, {Time: step(3), Value: 4}},
@@ -128,13 +129,15 @@ func TestFitSkipsResetsAndSpansBeforeSince(t *testing.T) {
 			{Time: step(2), Value: float64(step(1).Add(7 * 24 * time.Hour).Unix())},
 		},
 	}}
+	limits = append(limits, Limit{Account: "b@example.org", Plan: "ultra", Window: "weekly",
+		Used: []promapi.Point{{Time: step(2), Value: 100}, {Time: step(3), Value: 100}}})
 	rates := Fit(limits, spent, step(1))
 	if len(rates) != 1 {
 		t.Fatalf("rates = %+v", rates)
 	}
 	r := rates[0]
 	if r.Evidence.Points != 1 || !near(r.Evidence.Dollars, 10) {
-		t.Errorf("only the span after the reset and after since counts: %+v", r.Evidence)
+		t.Errorf("only the span after the reset and after since counts, and none of a used-up window: %+v", r.Evidence)
 	}
 	if !r.Evidence.From.Equal(step(2)) || !r.Evidence.To.Equal(step(3)) {
 		t.Errorf("evidence spans %v to %v", r.Evidence.From, r.Evidence.To)

@@ -408,11 +408,70 @@ paths:
         a bill. A window kept for one model counts only that model's part.
         Tokens given as a total are spread by the estate's own split for
         the model over the last week. Answered on the session port to a
-        person and on the API port to a machine's shipping token; only a
-        machine can name a run, and only its own. Only served when
-        Prometheus and the agents collector are on.
+        person, who cannot name a run; a machine asks
+        /v1/machine/burn. Only served when Prometheus and the agents
+        collector are on.
       security:
         - frontDoor: []
+      parameters:
+        - name: model
+          in: query
+          description: The model, such as claude-sonnet-5-5. Not with run.
+          schema: { type: string }
+        - name: tokens
+          in: query
+          description: The job's tokens as a total, spread by the estate's own split for the model.
+          schema: { type: number, minimum: 0 }
+        - name: input
+          in: query
+          description: Fresh input tokens, not with tokens.
+          schema: { type: number, minimum: 0 }
+        - name: output
+          in: query
+          description: Output tokens, not with tokens.
+          schema: { type: number, minimum: 0 }
+        - name: cache_read
+          in: query
+          description: Cache-read tokens, not with tokens.
+          schema: { type: number, minimum: 0 }
+        - name: cache_write
+          in: query
+          description: Cache-write tokens, not with tokens.
+          schema: { type: number, minimum: 0 }
+        - name: runs
+          in: query
+          description: How many times the job runs. One when left out.
+          schema: { type: number, exclusiveMinimum: 0 }
+      responses:
+        "200":
+          description: What the job takes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Burn" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/SignedOut" }
+        "403": { $ref: "#/components/responses/NotYours" }
+        "404": { $ref: "#/components/responses/AgentsOff" }
+        "502": { $ref: "#/components/responses/PoolsUnread" }
+  /v1/machine/burn:
+    get:
+      operationId: getMachineBurn
+      tags: [usage]
+      summary: What a machine's job takes of each Claude limit window
+      description: |
+        What a job of one model and its tokens, or one of the machine's
+        shipped runs, takes of each Claude plan's limit windows, run once
+        or many times. Tally fits each plan's window from its accounts'
+        readings and the list price of the tokens each account spent
+        between them, over four weeks, so a token counts only against the
+        account that spent it. List price is only the scale; it is never
+        a bill. A window kept for one model counts only that model's part.
+        Tokens given as a total are spread by the estate's own split for
+        the model over the last week. The same as /v1/burn, for a machine
+        that shows its shipping token, which can also name one of its own
+        runs. Answered on the API port. Only served when Prometheus and the
+        agents collector are on.
+      security:
         - shipToken: []
       parameters:
         - name: model
@@ -441,7 +500,7 @@ paths:
           schema: { type: number, minimum: 0 }
         - name: run
           in: query
-          description: One of the machine's runs, as a Vantage run id, in place of a model and its tokens. API port only.
+          description: One of the machine's runs, as a Vantage run id, in place of a model and its tokens.
           schema: { type: string }
         - name: runs
           in: query

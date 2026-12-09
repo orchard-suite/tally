@@ -231,8 +231,9 @@ scale, never a bill.
 
 Ask with a model and its tokens, split by kind or as a total (spread by
 the estate's own split for the model over the last week), times any
-number of runs; a machine can name one of its own runs instead. A person
-asks the session port, a machine the API port with its shipping token:
+number of runs. A person asks `GET /v1/burn` on the board; a machine asks
+`GET /v1/machine/burn` with its shipping token, and can name one of its
+own runs instead:
 
 ```bash
 tally burn --model claude-sonnet-5-5 --tokens 7800 --runs 4973

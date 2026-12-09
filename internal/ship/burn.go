@@ -14,11 +14,11 @@ import (
 )
 
 // Burn asks tally what a job takes of each Claude limit window: q holds
-// the job, as GET /v1/burn takes it.
+// the job, as GET /v1/machine/burn takes it.
 func Burn(ctx context.Context, base, token string, q url.Values) (burn.Answer, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/burn?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/machine/burn?"+q.Encode(), nil)
 	if err != nil {
 		return burn.Answer{}, err
 	}

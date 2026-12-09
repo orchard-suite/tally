@@ -189,6 +189,10 @@ type Rate struct {
 	Evidence Evidence `json:"evidence"`
 }
 
+// full is a window used up: spend in a span that starts there cannot move
+// its reading, so the span says nothing of the rate.
+const full = 100
+
 // resetGap is how far a window's reset time moves before it counts as a
 // reset rather than the provider's jitter.
 const resetGap = time.Hour
@@ -196,7 +200,7 @@ const resetGap = time.Hour
 // Fit works out each plan's rate for each window from the accounts'
 // readings and what they spent. Only spans that start at since or later
 // count: before it, tokens were not yet known by account. A span counts
-// when its window did not reset in it; it takes every dollar its account
+// when its window did not reset in it and did not start used up; it takes every dollar its account
 // spent on models the window covers, after its start and up to its end.
 func Fit(limits []Limit, spent []Spent, since time.Time) []Rate {
 	byAccount := map[string][]Spent{}
@@ -226,7 +230,7 @@ func Fit(limits []Limit, spent []Spent, since time.Time) []Rate {
 		sort.Slice(used, func(i, j int) bool { return used[i].Time.Before(used[j].Time) })
 		for i := 1; i < len(used); i++ {
 			p0, p1 := used[i-1], used[i]
-			if p0.Time.Before(since) || p1.Value < p0.Value || reset(l.Resets, p0.Time, p1.Time) {
+			if p0.Time.Before(since) || p1.Value < p0.Value || p0.Value >= full || reset(l.Resets, p0.Time, p1.Time) {
 				continue
 			}
 			dollars := between(byAccount[l.Account], l.Scope, p0.Time, p1.Time)

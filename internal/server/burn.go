@@ -220,7 +220,7 @@ func (s *Server) answerBurn(ctx context.Context, a burnAsk, machine string) (bur
 	switch {
 	case a.run != "":
 		if machine == "" {
-			return burn.Answer{}, http.StatusBadRequest, errors.New("a run is asked on the API port, with the machine's token")
+			return burn.Answer{}, http.StatusBadRequest, errors.New("a run is asked of /v1/machine/burn, with the machine's token")
 		}
 		rows, err := s.cfg.Agents.Store().RunRows(ctx, machine, a.run)
 		if err != nil {
@@ -278,13 +278,14 @@ func (s *Server) answerBurn(ctx context.Context, a burnAsk, machine string) (bur
 }
 
 // burnPerson is GET /v1/burn on the session port: what a job of a model and
-// its tokens takes of each Claude limit window, for a person.
+// its tokens takes of each Claude limit window, for a person. A person
+// cannot name a run.
 func (s *Server) burnPerson(w http.ResponseWriter, r *http.Request) {
 	s.serveBurn(w, r, "")
 }
 
-// burnMachine is GET /v1/burn on the API port, for a machine that shows its
-// shipping token; it can also name one of the machine's runs.
+// burnMachine is GET /v1/machine/burn on the API port, for a machine that
+// shows its shipping token; it can also name one of the machine's runs.
 func (s *Server) burnMachine(w http.ResponseWriter, r *http.Request) {
 	machine := s.cfg.Agents.Machine(r)
 	if machine == "" {

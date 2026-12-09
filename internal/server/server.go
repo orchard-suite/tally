@@ -200,7 +200,7 @@ func (s *Server) API() http.Handler {
 		mux.HandleFunc("POST /v1/usage", s.cfg.Agents.Ingest)
 		mux.HandleFunc("DELETE /v1/usage", s.cfg.Agents.Withdraw)
 		mux.HandleFunc("GET /v1/machine/headroom", s.machineHeadroom)
-		mux.HandleFunc("GET /v1/burn", s.burnMachine)
+		mux.HandleFunc("GET /v1/machine/burn", s.burnMachine)
 		mux.HandleFunc("GET /v1/runs/{run}", s.cfg.Agents.RunPrice)
 		mux.HandleFunc("GET /v1/views/{view}", s.cfg.Agents.View)
 	}
