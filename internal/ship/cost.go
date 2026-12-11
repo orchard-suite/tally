@@ -22,8 +22,8 @@ type RecordCost struct {
 	Currency string  `json:"currency"`
 	Tokens   int64   `json:"tokens"`
 	// Seconds is how long the run worked, from the time asked; a Vantage run
-	// record holds it as the run's time.
-	Seconds int64 `json:"seconds"`
+	// record holds it as the run's time. Left out when tally did not say.
+	Seconds *int64 `json:"seconds,omitempty"`
 }
 
 // CostConfig is where `tally ship cost` asks: the tally this machine posts
@@ -92,9 +92,13 @@ func Cost(ctx context.Context, base, token, run, since string) (RecordCost, erro
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return RecordCost{}, fmt.Errorf("tally answered %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
-	var c agents.RunCost
+	// busy_seconds is read on its own, so a tally that does not say it is told apart from no work.
+	var c struct {
+		agents.RunCost
+		Busy *int64 `json:"busy_seconds"`
+	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&c); err != nil {
 		return RecordCost{}, err
 	}
-	return RecordCost{Amount: c.Amount, Currency: c.Currency, Tokens: c.Tokens, Seconds: c.BusySeconds}, nil
+	return RecordCost{Amount: c.Amount, Currency: c.Currency, Tokens: c.Tokens, Seconds: c.Busy}, nil
 }

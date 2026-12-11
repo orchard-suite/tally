@@ -17,11 +17,14 @@ func TestCostAsksForTheRunAsARecordHoldsIt(t *testing.T) {
 			http.Error(w, "no", http.StatusUnauthorized)
 			return
 		}
-		busy := "900"
-		if r.URL.Query().Get("since") == "2026-11-20T15:00:00Z" {
-			busy = "300"
+		busy := `,"busy_seconds":900`
+		switch r.URL.Query().Get("since") {
+		case "2026-11-20T15:00:00Z":
+			busy = `,"busy_seconds":300`
+		case "2026-11-20T16:00:00Z":
+			busy = "" // a tally from before busy time
 		}
-		io.WriteString(w, `{"run":"`+run+`","amount":1.25,"currency":"USD","tokens":4200,"conversations":2,"busy_seconds":`+busy+`}`)
+		io.WriteString(w, `{"run":"`+run+`","amount":1.25,"currency":"USD","tokens":4200,"conversations":2`+busy+`}`)
 	}))
 	defer srv.Close()
 
@@ -42,11 +45,14 @@ func TestCostAsksForTheRunAsARecordHoldsIt(t *testing.T) {
 		t.Fatalf("the files install-ship writes: %q %q %v", base, token, err)
 	}
 	c, err := Cost(context.Background(), base, token, run, "")
-	if err != nil || c != (RecordCost{Amount: 1.25, Currency: "USD", Tokens: 4200, Seconds: 900}) {
+	if err != nil || c.Amount != 1.25 || c.Currency != "USD" || c.Tokens != 4200 || c.Seconds == nil || *c.Seconds != 900 {
 		t.Fatalf("%+v %v", c, err)
 	}
-	if c, err := Cost(context.Background(), base, token, run, "2026-11-20T15:00:00Z"); err != nil || c.Seconds != 300 {
+	if c, err := Cost(context.Background(), base, token, run, "2026-11-20T15:00:00Z"); err != nil || c.Seconds == nil || *c.Seconds != 300 {
 		t.Fatalf("the time it worked since a claim: %+v %v", c, err)
+	}
+	if c, err := Cost(context.Background(), base, token, run, "2026-11-20T16:00:00Z"); err != nil || c.Seconds != nil {
+		t.Fatalf("a tally that does not say how long leaves seconds out, never zero: %+v %v", c, err)
 	}
 	if _, err := Cost(context.Background(), base, token, run, "yesterday"); err == nil {
 		t.Fatal("since must be a time")
