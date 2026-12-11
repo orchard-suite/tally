@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.20.0](https://github.com/orchard-suite/tally/compare/v1.19.1...v1.20.0) (2026-12-11)
+
+### Features
+
+* **tally:** say how long a run worked ([fc275b6](https://github.com/orchard-suite/tally/commit/fc275b6790026660a1f1b9aa0824d0e965750e4e))
+
 ## [1.19.1](https://github.com/orchard-suite/tally/compare/v1.19.0...v1.19.1) (2026-12-09)
 
 ### Bug Fixes
