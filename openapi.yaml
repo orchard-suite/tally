@@ -267,8 +267,11 @@ paths:
         conversation the run id names and every subagent conversation in
         it, each minute at its day's price. It is the shape a Vantage run
         record holds, and `tally ship cost` prints it for a bridge that
-        finishes a run. A machine prices only its own runs. Answered on the
-        API port. Only served when the agents collector is on.
+        finishes a run. It also says how long the run worked: each minute
+        in which it used tokens, from `since` when given, so a command
+        running or a person awaited is not counted. A machine prices only
+        its own runs. Answered on the API port. Only served when the agents
+        collector is on.
       security:
         - shipToken: []
       parameters:
@@ -277,6 +280,11 @@ paths:
           required: true
           description: The run id, as the agent sent it to Vantage in X-Vantage-Run.
           schema: { type: string, pattern: "^[A-Za-z0-9._-]{1,100}$" }
+        - name: since
+          in: query
+          required: false
+          description: Count the minutes worked from this time, such as the claim of the item the run finishes. The cost is the whole run's.
+          schema: { type: string, format: date-time }
       responses:
         "200":
           description: The run's cost.
@@ -1694,7 +1702,7 @@ components:
         resets: { type: integer }
     RunCost:
       type: object
-      required: [run, amount, currency, tokens, conversations]
+      required: [run, amount, currency, tokens, conversations, busy_seconds]
       properties:
         run: { type: string }
         amount: { type: number, description: The cost at the estate's prices. }
@@ -1702,6 +1710,8 @@ components:
         tokens: { type: integer }
         conversations: { type: integer }
         through: { type: string, format: date-time, description: The end of the last minute priced. }
+        busy_seconds: { type: integer, description: Each minute the run or a subagent used tokens, counted once, from since when given. }
+        since: { type: string, format: date-time, description: Where busy_seconds started counting, when asked. }
     SpendLine:
       type: object
       required: [cost, tokens, runs]

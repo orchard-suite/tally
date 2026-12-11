@@ -598,8 +598,8 @@ func (c *Collector) RunSpend(ctx context.Context, from, to time.Time) (SpendRepo
 }
 
 // RunPrice is GET /v1/runs/{run}: what one run cost, of what the machine its
-// bearer token names posted, as a Vantage run record holds a cost. A machine
-// prices only its own runs.
+// bearer token names posted, as a Vantage run record holds a cost, and how
+// long it worked, from ?since= when given. A machine prices only its own runs.
 func (c *Collector) RunPrice(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	machine := c.Machine(r)
@@ -614,6 +614,16 @@ func (c *Collector) RunPrice(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not a run id", http.StatusBadRequest)
 		return
 	}
+	var since *time.Time
+	if v := r.URL.Query().Get("since"); v != "" {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			c.log.WarnContext(ctx, "run price refused", "machine", machine, "reason", "since is not a time")
+			http.Error(w, "since is not an RFC 3339 time", http.StatusBadRequest)
+			return
+		}
+		since = &t
+	}
 	prices := c.Prices()
 	if prices.Empty() {
 		c.log.WarnContext(ctx, "run price refused", "machine", machine, "reason", "no prices read yet")
@@ -626,13 +636,13 @@ func (c *Collector) RunPrice(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not read", http.StatusInternalServerError)
 		return
 	}
-	cost := PriceRun(run, rows, prices)
+	cost := PriceRun(run, rows, prices, since)
 	if cost.Conversations == 0 {
 		c.log.InfoContext(ctx, "run price not found", "machine", machine, "run", run)
 		http.Error(w, "this machine posted no conversation of that run", http.StatusNotFound)
 		return
 	}
-	c.log.InfoContext(ctx, "run priced", "machine", machine, "run", run, "conversations", cost.Conversations)
+	c.log.InfoContext(ctx, "run priced", "machine", machine, "run", run, "conversations", cost.Conversations, "busy_seconds", cost.BusySeconds)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(cost)
 }

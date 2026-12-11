@@ -301,8 +301,13 @@ run that sent no cost, it runs the estate's cost command
 (`VANTAGE_RUN_COST`), which on a machine that ships is:
 
 ```bash
-tally ship cost <run>   # {"amount":1.25,"currency":"USD","tokens":4200}
+tally ship cost <run> [since]   # {"amount":1.25,"currency":"USD","tokens":4200,"seconds":900}
 ```
+
+`seconds` is how long the run worked: each minute in which it or a
+subagent used tokens, counted once, from `since` (the item's claim) when
+given. A test suite running or a person awaited uses no tokens, so it is
+not counted. The cost is always the whole run's.
 
 It asks the API port `GET /v1/runs/{run}` with the machine's shipping
 token, for a run the machine posted, reading `~/.config/tally/ship-url`

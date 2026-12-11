@@ -20,18 +20,30 @@ type RunCost struct {
 	Conversations int    `json:"conversations"`
 	// Through is the end of the last minute priced, when any was.
 	Through *time.Time `json:"through,omitempty"`
+	// BusySeconds is how long the run worked: each minute in which it or a
+	// subagent used tokens counts whole, once, at or after Since when one
+	// is set. Time a command ran or a person was awaited used none.
+	BusySeconds int64 `json:"busy_seconds"`
+	// Since is where BusySeconds starts counting, when it was asked from a
+	// time; the cost is always the whole run's.
+	Since *time.Time `json:"since,omitempty"`
 }
 
-// PriceRun is what run cost over rows, each minute at its day's price. A row
-// of another run adds nothing.
-func PriceRun(run string, rows []Row, prices Table) RunCost {
-	out := RunCost{Run: run, Currency: Currency}
+// PriceRun is what run cost over rows, each minute at its day's price, and
+// how long it worked from since (nil for all of it). A row of another run
+// adds nothing.
+func PriceRun(run string, rows []Row, prices Table, since *time.Time) RunCost {
+	out := RunCost{Run: run, Currency: Currency, Since: since}
 	convs := map[string]struct{}{}
+	busy := map[time.Time]struct{}{}
 	for _, r := range rows {
 		if RunOf(r.Conversation) != run {
 			continue
 		}
 		convs[r.Conversation] = struct{}{}
+		if r.Total() > 0 && (since == nil || !r.Minute.Before(since.Truncate(time.Minute))) {
+			busy[r.Minute] = struct{}{}
+		}
 		out.Tokens += r.Total()
 		if rate, ok := prices.Rate(r.Model, r.Minute); ok {
 			out.Amount += rate.Cost(r.Tokens)
@@ -41,6 +53,7 @@ func PriceRun(run string, rows []Row, prices Table) RunCost {
 		}
 	}
 	out.Conversations = len(convs)
+	out.BusySeconds = int64(len(busy)) * 60
 	return out
 }
 

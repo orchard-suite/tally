@@ -52,7 +52,7 @@ const help = `tally serve                   collect on a schedule, export, and s
 tally ship                    post this machine's agent usage to tally, every minute (TALLY_URL, TALLY_TOKEN_FILE)
 tally ship once               one round, then stop
 tally ship reset              withdraw everything this machine posted and forget its place (stop the shipper first)
-tally ship cost <run>         print what one agent run cost, of what this machine posted, as a Vantage run record holds it
+tally ship cost <run> [since]  print what one agent run cost and how long it worked (from since), as a Vantage run record holds them
 tally burn --model <m> --tokens <n> [--runs <n>] [--json]
                               what a job takes of each Claude limit window; --input, --output, --cache-read, and
                               --cache-write give the split in place of --tokens, and --run <run> names one of
@@ -362,8 +362,12 @@ func run(ctx context.Context, log *slog.Logger) error {
 
 // runShip is `tally ship`: this machine's shipper, every minute or once.
 func runShip(ctx context.Context, log *slog.Logger, args []string) error {
-	if len(args) == 2 && args[0] == "cost" {
-		return shipCost(ctx, args[1])
+	if (len(args) == 2 || len(args) == 3) && args[0] == "cost" {
+		since := ""
+		if len(args) == 3 {
+			since = args[2]
+		}
+		return shipCost(ctx, args[1], since)
 	}
 	if len(args) > 1 || (len(args) == 1 && args[0] != "once" && args[0] != "reset") {
 		fmt.Fprintln(os.Stderr, help)
@@ -387,14 +391,14 @@ func runShip(ctx context.Context, log *slog.Logger, args []string) error {
 	return s.Run(ctx)
 }
 
-// shipCost is `tally ship cost <run>`: the run's cost as one JSON line on
+// shipCost is `tally ship cost <run> [since]`: the run's cost and its busy time as one JSON line on
 // stdout, and nothing else there, since a Vantage bridge reads it whole.
-func shipCost(ctx context.Context, run string) error {
+func shipCost(ctx context.Context, run, since string) error {
 	base, token, err := ship.CostConfig()
 	if err != nil {
 		return err
 	}
-	c, err := ship.Cost(ctx, base, token, run)
+	c, err := ship.Cost(ctx, base, token, run, since)
 	if err != nil {
 		return err
 	}

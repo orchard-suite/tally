@@ -21,6 +21,9 @@ type RecordCost struct {
 	Amount   float64 `json:"amount"`
 	Currency string  `json:"currency"`
 	Tokens   int64   `json:"tokens"`
+	// Seconds is how long the run worked, from the time asked; a Vantage run
+	// record holds it as the run's time.
+	Seconds int64 `json:"seconds"`
 }
 
 // CostConfig is where `tally ship cost` asks: the tally this machine posts
@@ -59,15 +62,23 @@ func readTrim(path string) (string, error) {
 	return strings.TrimSpace(string(b)), err
 }
 
-// Cost asks tally what run cost of what this machine posted, and answers it
-// as a run record holds a cost.
-func Cost(ctx context.Context, base, token, run string) (RecordCost, error) {
+// Cost asks tally what run cost of what this machine posted, and how long
+// it worked from since (empty for all of it), and answers it as a run record
+// holds them.
+func Cost(ctx context.Context, base, token, run, since string) (RecordCost, error) {
 	if !agents.ValidRun(run) {
 		return RecordCost{}, fmt.Errorf("%q is not a run id", run)
 	}
+	q := ""
+	if since != "" {
+		if _, err := time.Parse(time.RFC3339, since); err != nil {
+			return RecordCost{}, fmt.Errorf("%q is not an RFC 3339 time", since)
+		}
+		q = "?since=" + url.QueryEscape(since)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/runs/"+url.PathEscape(run), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/runs/"+url.PathEscape(run)+q, nil)
 	if err != nil {
 		return RecordCost{}, err
 	}
@@ -85,5 +96,5 @@ func Cost(ctx context.Context, base, token, run string) (RecordCost, error) {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&c); err != nil {
 		return RecordCost{}, err
 	}
-	return RecordCost{Amount: c.Amount, Currency: c.Currency, Tokens: c.Tokens}, nil
+	return RecordCost{Amount: c.Amount, Currency: c.Currency, Tokens: c.Tokens, Seconds: c.BusySeconds}, nil
 }

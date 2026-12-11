@@ -17,7 +17,11 @@ func TestCostAsksForTheRunAsARecordHoldsIt(t *testing.T) {
 			http.Error(w, "no", http.StatusUnauthorized)
 			return
 		}
-		io.WriteString(w, `{"run":"`+run+`","amount":1.25,"currency":"USD","tokens":4200,"conversations":2}`)
+		busy := "900"
+		if r.URL.Query().Get("since") == "2026-11-20T15:00:00Z" {
+			busy = "300"
+		}
+		io.WriteString(w, `{"run":"`+run+`","amount":1.25,"currency":"USD","tokens":4200,"conversations":2,"busy_seconds":`+busy+`}`)
 	}))
 	defer srv.Close()
 
@@ -37,14 +41,20 @@ func TestCostAsksForTheRunAsARecordHoldsIt(t *testing.T) {
 	if err != nil || base != srv.URL || token != "secret" {
 		t.Fatalf("the files install-ship writes: %q %q %v", base, token, err)
 	}
-	c, err := Cost(context.Background(), base, token, run)
-	if err != nil || c != (RecordCost{Amount: 1.25, Currency: "USD", Tokens: 4200}) {
+	c, err := Cost(context.Background(), base, token, run, "")
+	if err != nil || c != (RecordCost{Amount: 1.25, Currency: "USD", Tokens: 4200, Seconds: 900}) {
 		t.Fatalf("%+v %v", c, err)
 	}
-	if _, err := Cost(context.Background(), base, "wrong", run); err == nil {
+	if c, err := Cost(context.Background(), base, token, run, "2026-11-20T15:00:00Z"); err != nil || c.Seconds != 300 {
+		t.Fatalf("the time it worked since a claim: %+v %v", c, err)
+	}
+	if _, err := Cost(context.Background(), base, token, run, "yesterday"); err == nil {
+		t.Fatal("since must be a time")
+	}
+	if _, err := Cost(context.Background(), base, "wrong", run, ""); err == nil {
 		t.Fatal("a refused token is an error, never a zero cost")
 	}
-	if _, err := Cost(context.Background(), base, token, "a b"); err == nil {
+	if _, err := Cost(context.Background(), base, token, "a b", ""); err == nil {
 		t.Fatal("not a run id")
 	}
 }

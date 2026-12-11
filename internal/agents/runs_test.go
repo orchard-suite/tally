@@ -90,9 +90,27 @@ func TestPriceRunAddsItsSubagents(t *testing.T) {
 		{Conversation: "claude:" + run + "/agent-a1", Model: "claude-opus-5-5", Minute: at.Add(4 * time.Minute), Tokens: Tokens{Output: 2}},
 		{Conversation: "claude:" + run + "x", Model: "claude-opus-5-5", Minute: at, Tokens: Tokens{Output: 100}},
 	}
-	c := PriceRun(run, rows, tab)
+	c := PriceRun(run, rows, tab, nil)
 	if !near(c.Amount, 5) || c.Tokens != 15 || c.Conversations != 2 || c.Currency != "USD" || !c.Through.Equal(at.Add(5*time.Minute)) {
 		t.Fatalf("a run is its conversation and its subagents', no other run's: %+v", c)
+	}
+}
+
+func TestPriceRunCountsTheMinutesItWorked(t *testing.T) {
+	tab := Prices{"claude-opus-5-5": {Output: 1}}.Table()
+	at := func(m int) time.Time { return time.Date(2026, 11, 20, 15, m, 0, 0, time.UTC) }
+	row := func(conv string, m int, out int64) Row {
+		return Row{Conversation: "claude:" + conv, Model: "claude-opus-5-5", Minute: at(m), Tokens: Tokens{Output: out}}
+	}
+	// Minutes 0, 1, and 2 by the run, minute 2 again by a subagent, and an
+	// hour of waiting before minute 60; a minute with no tokens is no work.
+	rows := []Row{row(run, 0, 1), row(run, 1, 1), row(run, 2, 1), row(run+"/agent-a1", 2, 1), row(run, 30, 0), row(run, 60, 1)}
+	if c := PriceRun(run, rows, tab, nil); c.BusySeconds != 4*60 || c.Since != nil {
+		t.Fatalf("four minutes worked: %+v", c)
+	}
+	since := at(2).Add(20 * time.Second)
+	if c := PriceRun(run, rows, tab, &since); c.BusySeconds != 2*60 || c.Tokens != 5 {
+		t.Fatalf("from minute 2 on, two minutes worked, and the cost stays the whole run's: %+v", c)
 	}
 }
 
@@ -187,7 +205,7 @@ func TestStoreKeepsLinksAndARunsRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := PriceRun(run, rows, Prices{"claude-opus-5-5": {Output: 1}}.Table()); c.Amount != 5 || c.Conversations != 2 {
+	if c := PriceRun(run, rows, Prices{"claude-opus-5-5": {Output: 1}}.Table(), nil); c.Amount != 5 || c.Conversations != 2 {
 		t.Fatalf("a machine's run is its own conversations: %+v", c)
 	}
 	if rows, _ := s.RunRows(ctx, "m1", "other%"); len(rows) != 0 {
