@@ -325,6 +325,10 @@ A Mac runs the shipper as a launch agent (`make install-ship`, label
 release that carries it is live, so the Mac posts with the new build. Its
 log is `~/Library/Logs/tally-ship.log`.
 
+Last, the release moves the branch `released` to its commit, fast-forward
+only, once everything it publishes is signed (`released.yml`). An estate
+deploys the version `VERSION` names at that branch.
+
 ## Checks
 
 ```bash

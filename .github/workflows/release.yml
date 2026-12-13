@@ -32,3 +32,14 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
+
+  # Moves the branch `released` an estate deploys from, once everything the
+  # release publishes is published and signed.
+  released:
+    needs: [version, build]
+    permissions:
+      contents: write
+      packages: read
+    uses: ./.github/workflows/released.yml
+    with:
+      ref: ${{ needs.version.outputs.tag }}

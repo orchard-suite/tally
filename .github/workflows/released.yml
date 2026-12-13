@@ -1,0 +1,34 @@
+name: Released
+
+# Moves the branch `released` to a release's commit once everything the
+# release publishes exists and carries this repository's signature, through
+# the pipeline kit (orchard-suite/pipelines). An estate's deploy tool follows
+# that branch and deploys the version VERSION names there. The release calls
+# this last; run it by hand to move the branch to a later release.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The tag, branch, or commit to move `released` to
+        type: string
+        required: true
+
+permissions:
+  contents: write
+  packages: read
+
+jobs:
+  move:
+    uses: orchard-suite/pipelines/.github/workflows/released.yml@v2
+    with:
+      ref: ${{ inputs.ref }}
+      # Everything build.yml publishes and signs.
+      artifacts: |
+        ghcr.io/orchard-suite/tally:{version}
+        ghcr.io/orchard-suite/tally:ship-{version}
