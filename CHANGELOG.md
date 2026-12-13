@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.22.0](https://github.com/orchard-suite/tally/compare/v1.21.0...v1.22.0) (2026-12-13)
+
+### Features
+
+* **tally:** move the released branch per release ([5cd4986](https://github.com/orchard-suite/tally/commit/5cd4986bfc0d67d657002b955c7a3918f058a3dd))
+
 ## [1.21.0](https://github.com/orchard-suite/tally/compare/v1.20.1...v1.21.0) (2026-12-13)
 
 ### Features
