@@ -48,7 +48,8 @@ import (
 // version is set at build time from VERSION.
 var version = "dev"
 
-const help = `tally serve                   collect on a schedule, export, and serve the board (the default)
+const help = `tally version                 print this build's version
+tally serve                   collect on a schedule, export, and serve the board (the default)
 tally ship                    post this machine's agent usage to tally, every minute (TALLY_URL, TALLY_TOKEN_FILE)
 tally ship once               one round, then stop
 tally ship reset              withdraw everything this machine posted and forget its place (stop the shipper first)
@@ -67,6 +68,10 @@ func main() {
 	defer stop()
 
 	args := os.Args[1:]
+	if len(args) == 1 && args[0] == "version" {
+		fmt.Println(version)
+		return
+	}
 	if len(args) >= 1 && args[0] == "ship" {
 		if err := runShip(ctx, log, args[1:]); err != nil {
 			log.Error("tally ship stopped", "error", err)
