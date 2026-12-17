@@ -489,8 +489,10 @@ func (s *Server) agentOrchestration(w http.ResponseWriter, r *http.Request) {
 // GatewayKeys is GET /v1/gateway/keys: what every AI gateway key used in
 // one month.
 type GatewayKeys struct {
-	Month string           `json:"month"`
-	Keys  []estate.KeyLine `json:"keys"`
+	Month string `json:"month"`
+	// Read is when tally last read the gateway; absent before its first read.
+	Read *time.Time       `json:"read,omitempty"`
+	Keys []estate.KeyLine `json:"keys"`
 }
 
 // gatewayKeys is GET /v1/gateway/keys on the session port. A key names a
@@ -518,7 +520,11 @@ func (s *Server) keys(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "month is not a year and month, such as 2026-10", http.StatusBadRequest)
 		return
 	}
-	writeJSON(w, GatewayKeys{Month: month, Keys: s.sources.Keys(month)})
+	out := GatewayKeys{Month: month, Keys: s.sources.Keys(month)}
+	if snap := s.sources.Gateway(); snap != nil {
+		out.Read = &snap.At
+	}
+	writeJSON(w, out)
 }
 
 const poolsFor = 2 * time.Minute
