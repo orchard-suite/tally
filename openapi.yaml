@@ -1433,6 +1433,7 @@ components:
       required: [month, keys]
       properties:
         month: { type: string }
+        read: { type: string, format: date-time, description: When tally last read the gateway; absent before its first read. }
         keys:
           type: array
           items: { $ref: "#/components/schemas/KeyLine" }

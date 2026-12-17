@@ -237,7 +237,7 @@ func TestGatewayKeysAreTheDetailTiers(t *testing.T) {
 		t.Fatal(err)
 	}
 	relay, _ := faro.NewRelay(faro.Config{Service: collect.Service, Version: "test"}, log)
-	snap := &gateway.Snapshot{Rows: []gateway.Row{{Day: "2026-10-03", Key: "dev--ada--max", Product: "dev_pro_max", Model: "claude-opus-5-5", Tokens: agents.Tokens{Input: 1000}}}}
+	snap := &gateway.Snapshot{At: time.Date(2026, 10, 3, 9, 0, 0, 0, time.UTC), Rows: []gateway.Row{{Day: "2026-10-03", Key: "dev--ada--max", Product: "dev_pro_max", Model: "claude-opus-5-5", Tokens: agents.Tokens{Input: 1000}}}}
 	sources := estate.Sources{
 		Gateway: func() *gateway.Snapshot { return snap },
 		Prices:  func() agents.Table { return agents.Prices{"claude-opus-5-5": {Input: 1e-3}}.Table() },
@@ -292,6 +292,9 @@ func TestGatewayKeysAreTheDetailTiers(t *testing.T) {
 	}
 	if read("") != http.StatusUnauthorized || read("other") != http.StatusUnauthorized {
 		t.Fatal("the API port reads keys only to a gateway token")
+	}
+	if code, out := get("Detail", "?month=2026-10"); code != http.StatusOK || out.Read == nil || !out.Read.Equal(snap.At) {
+		t.Fatalf("keys say when the gateway was read: %+v", out.Read)
 	}
 	if read("hub-token") != http.StatusOK {
 		t.Fatal("a gateway token reads every key on the API port")
