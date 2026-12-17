@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.23.0](https://github.com/orchard-suite/tally/compare/v1.22.0...v1.23.0) (2026-12-17)
+
+### Features
+
+* **tally:** gateway keys by person and day for hubs ([db23dca](https://github.com/orchard-suite/tally/commit/db23dcadd2d6cf2db07eb33304260b2a515bbb18))
+
 ## [1.22.0](https://github.com/orchard-suite/tally/compare/v1.21.0...v1.22.0) (2026-12-13)
 
 ### Features
