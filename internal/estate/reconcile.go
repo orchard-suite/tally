@@ -172,15 +172,29 @@ func Reconcile(bill *billed.Snapshot, gw *gateway.Snapshot, shipped []agents.Mon
 // basis in proportion to that cost. It names a person or an app, so it is
 // detail.
 type KeyLine struct {
-	Key     string  `json:"key"`
-	Product string  `json:"product"`
-	Tokens  int64   `json:"tokens"`
-	Cost    float64 `json:"cost"`
+	Key     string `json:"key"`
+	Product string `json:"product"`
+	// Person is the email of the person the key belongs to, by the
+	// estate's rule; empty for an app's key.
+	Person string  `json:"person,omitempty"`
+	Tokens int64   `json:"tokens"`
+	Cost   float64 `json:"cost"`
 	// Unpriced are tokens with no model or no price for it.
 	Unpriced int64 `json:"unpriced"`
 	// Billed is the key's share of the bill's basis; nil before the month
 	// is billed or when nothing in it is priced.
 	Billed *float64 `json:"billed,omitempty"`
+	// Days is each day the key used anything, oldest first, each priced at
+	// its own day's rates.
+	Days []KeyDay `json:"days"`
+}
+
+// KeyDay is what one key used on one day.
+type KeyDay struct {
+	Day      string  `json:"day"`
+	Tokens   int64   `json:"tokens"`
+	Cost     float64 `json:"cost"`
+	Unpriced int64   `json:"unpriced"`
 }
 
 // GatewayKeys is what every key used in month (such as 2026-10), the
@@ -191,6 +205,7 @@ func GatewayKeys(gw *gateway.Snapshot, month string, prices agents.Table, basis 
 		return out
 	}
 	by := map[[2]string]*KeyLine{}
+	days := map[[2]string]map[string]int{}
 	var total float64
 	for _, r := range gw.Rows {
 		if len(r.Day) < 7 || r.Day[:7] != month {
@@ -199,20 +214,34 @@ func GatewayKeys(gw *gateway.Snapshot, month string, prices agents.Table, basis 
 		k := [2]string{r.Key, r.Product}
 		line := by[k]
 		if line == nil {
-			line = &KeyLine{Key: r.Key, Product: r.Product}
+			line = &KeyLine{Key: r.Key, Product: r.Product, Person: r.Person}
 			by[k] = line
 		}
+		i, ok := days[k][r.Day]
+		if !ok {
+			if days[k] == nil {
+				days[k] = map[string]int{}
+			}
+			i = len(line.Days)
+			days[k][r.Day] = i
+			line.Days = append(line.Days, KeyDay{Day: r.Day})
+		}
+		d := &line.Days[i]
 		line.Tokens += r.Total()
+		d.Tokens += r.Total()
 		day, _ := time.Parse(time.DateOnly, r.Day)
 		if rate, ok := prices.Rate(r.Model, day); ok && r.Model != "" {
 			c := rate.Cost(r.Tokens)
 			line.Cost += c
+			d.Cost += c
 			total += c
 		} else {
 			line.Unpriced += r.Total()
+			d.Unpriced += r.Total()
 		}
 	}
 	for _, line := range by {
+		sort.Slice(line.Days, func(a, b int) bool { return line.Days[a].Day < line.Days[b].Day })
 		if basis != nil && total > 0 {
 			share := *basis * line.Cost / total
 			line.Billed = &share

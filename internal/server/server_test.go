@@ -274,6 +274,28 @@ func TestGatewayKeysAreTheDetailTiers(t *testing.T) {
 	if code, _ := get("Admin", ""); code != http.StatusOK {
 		t.Fatalf("an admin sees keys too: %d", code)
 	}
+	sum := sha256.Sum256([]byte("hub-token"))
+	s.cfg.GatewayTokens = map[string]string{hex.EncodeToString(sum[:]): "hub"}
+	api := httptest.NewServer(s.API())
+	defer api.Close()
+	read := func(token string) int {
+		req, _ := http.NewRequest(http.MethodGet, api.URL+"/v1/gateway/keys?month=2026-10", nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if read("") != http.StatusUnauthorized || read("other") != http.StatusUnauthorized {
+		t.Fatal("the API port reads keys only to a gateway token")
+	}
+	if read("hub-token") != http.StatusOK {
+		t.Fatal("a gateway token reads every key on the API port")
+	}
 }
 
 func TestAMachineReadsItsHeadroomByItsToken(t *testing.T) {

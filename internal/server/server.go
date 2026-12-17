@@ -85,6 +85,8 @@ type Config struct {
 	Explain *explain.Explainer
 	// CostTokens are the cost readers' tokens, by sha256 hex.
 	CostTokens map[string]string
+	// GatewayTokens are the gateway key readers' tokens, by sha256 hex.
+	GatewayTokens map[string]string
 }
 
 // Server is the board.
@@ -211,6 +213,9 @@ func (s *Server) API() http.Handler {
 		mux.HandleFunc("GET /v1/cost/explain", s.costReader(s.costExplain))
 		mux.HandleFunc("GET /v1/cost/months", s.costReader(s.costMonths))
 		mux.Handle("/mcp", s.costMCP())
+	}
+	if s.sources.Gateway != nil {
+		mux.HandleFunc("GET /v1/gateway/keys", s.reader(s.cfg.GatewayTokens, "gateway", s.keys))
 	}
 	return telemetry.Handler(mux, "api")
 }
@@ -488,9 +493,8 @@ type GatewayKeys struct {
 	Keys  []estate.KeyLine `json:"keys"`
 }
 
-// gatewayKeys is GET /v1/gateway/keys?month=2006-01: every gateway key's
-// month, in the board's zone, this month without one. A key names a person
-// or an app, so it is the detail tier's, as spend by user is.
+// gatewayKeys is GET /v1/gateway/keys on the session port. A key names a
+// person or an app, so it is the detail tier's, as spend by user is.
 func (s *Server) gatewayKeys(w http.ResponseWriter, r *http.Request) {
 	if s.sources.Gateway == nil {
 		http.Error(w, "the gateway collector is off", http.StatusNotFound)
@@ -500,6 +504,12 @@ func (s *Server) gatewayKeys(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "spend by key needs the detail role", http.StatusForbidden)
 		return
 	}
+	s.keys(w, r)
+}
+
+// keys is GET /v1/gateway/keys?month=2006-01: every gateway key's month,
+// in the board's zone, this month without one, each day by day.
+func (s *Server) keys(w http.ResponseWriter, r *http.Request) {
 	month := r.URL.Query().Get("month")
 	if month == "" {
 		loc, _ := s.zone("")

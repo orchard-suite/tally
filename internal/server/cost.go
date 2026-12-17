@@ -13,11 +13,14 @@ import (
 	"github.com/orchard-suite/tally/internal/ledger"
 )
 
-// ParseCostTokens reads COST_TOKENS: name=hex sha256 of a cost token,
-// comma separated, one for each reader, such as a budget agent. A cost
-// token reads the cost ledger on the API port and nothing else. Cost
-// names no person, so every token reads every scope.
-func ParseCostTokens(s string) (map[string]string, error) {
+// ParseReaders reads a reader's tokens from env (named in its errors):
+// name=hex sha256 of a token, comma separated, one for each reader. A
+// COST_TOKENS token, such as a budget agent's, reads the cost ledger on
+// the API port and nothing else; cost names no person, so it reads every
+// scope. A GATEWAY_TOKENS token, such as a Vantage hub's, reads what each
+// gateway key used and nothing else; a key names a person, so it is a
+// detail reader.
+func ParseReaders(env, s string) (map[string]string, error) {
 	out := map[string]string{}
 	for _, part := range strings.Split(s, ",") {
 		if part = strings.TrimSpace(part); part == "" {
@@ -26,26 +29,31 @@ func ParseCostTokens(s string) (map[string]string, error) {
 		name, hash, ok := strings.Cut(part, "=")
 		hash = strings.ToLower(strings.TrimSpace(hash))
 		if b, err := hex.DecodeString(hash); !ok || strings.TrimSpace(name) == "" || err != nil || len(b) != sha256.Size {
-			return nil, fmt.Errorf("COST_TOKENS: want name=<sha256 hex>, got an entry for %q", name)
+			return nil, fmt.Errorf("%s: want name=<sha256 hex>, got an entry for %q", env, name)
 		}
 		out[hash] = strings.TrimSpace(name)
 	}
 	return out, nil
 }
 
-// costReader lets in a request that carries a cost token, and names its
-// reader in the log either way.
+// costReader lets in a request that carries a cost token.
 func (s *Server) costReader(next http.HandlerFunc) http.HandlerFunc {
+	return s.reader(s.cfg.CostTokens, "cost", next)
+}
+
+// reader lets in a request that carries one of tokens, and names its
+// reader in the log either way.
+func (s *Server) reader(tokens map[string]string, kind string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
-		reader := s.cfg.CostTokens[hex.EncodeToString(sum[:])]
+		reader := tokens[hex.EncodeToString(sum[:])]
 		if token == "" || reader == "" {
-			s.log.WarnContext(r.Context(), "cost read refused", "path", r.URL.Path, "reason", "no token or an unknown token")
+			s.log.WarnContext(r.Context(), kind+" read refused", "path", r.URL.Path, "reason", "no token or an unknown token")
 			http.Error(w, "unknown token", http.StatusUnauthorized)
 			return
 		}
-		s.log.InfoContext(r.Context(), "cost read let in", "path", r.URL.Path, "reader", reader)
+		s.log.InfoContext(r.Context(), kind+" read let in", "path", r.URL.Path, "reader", reader)
 		next(w, r)
 	}
 }

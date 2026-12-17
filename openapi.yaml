@@ -531,12 +531,14 @@ paths:
       summary: What every AI gateway key used in a month
       description: |
         Each gateway key's tokens and their cost at API prices for one
-        month, the costliest first, and, once the month is billed, its
-        share of the bill's basis in proportion to that cost. A key names a
-        person or an app, so only a person with the detail role sees it.
-        Only served when the gateway collector is on.
+        month, the costliest first, day by day, and, once the month is
+        billed, its share of the bill's basis in proportion to that cost.
+        A key names a person or an app, so only a person with the detail
+        role sees it on the session port, and only a gateway reader's token
+        on the API port. Only served when the gateway collector is on.
       security:
         - frontDoor: []
+        - gatewayToken: []
       parameters:
         - name: month
           in: query
@@ -795,6 +797,10 @@ components:
       type: http
       scheme: bearer
       description: A cost reader's token, such as a budget agent's, on the API port. Tally keeps only its SHA-256 (COST_TOKENS). It reads the cost ledger and nothing else.
+    gatewayToken:
+      type: http
+      scheme: bearer
+      description: A gateway reader's token, such as a Vantage hub's, on the API port. Tally keeps only its SHA-256 (GATEWAY_TOKENS). It reads what each gateway key used and nothing else; a key names a person, so it is a detail reader.
     viewToken:
       type: http
       scheme: bearer
@@ -1432,14 +1438,27 @@ components:
           items: { $ref: "#/components/schemas/KeyLine" }
     KeyLine:
       type: object
-      required: [key, product, tokens, cost, unpriced]
+      required: [key, product, tokens, cost, unpriced, days]
       properties:
         key: { type: string, description: The gateway key, a person's or an app's. }
         product: { type: string, description: The key's product tier. }
+        person: { type: string, description: "The email of the person the key belongs to, by the estate's rule (GATEWAY_PERSON); absent for an app's key." }
         tokens: { type: integer }
         cost: { type: number }
         unpriced: { type: integer }
         billed: { type: number, description: "The key's share of the bill's basis, in proportion to its cost; absent before the month is billed." }
+        days:
+          type: array
+          description: Each day the key used anything, oldest first, each priced at its own day's rates.
+          items: { $ref: "#/components/schemas/KeyDay" }
+    KeyDay:
+      type: object
+      required: [day, tokens, cost, unpriced]
+      properties:
+        day: { type: string, description: The day in the board's zone, such as 2026-10-03. }
+        tokens: { type: integer }
+        cost: { type: number }
+        unpriced: { type: integer }
     Figure:
       type: object
       required: [label, amount]

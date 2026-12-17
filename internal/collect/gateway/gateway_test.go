@@ -68,3 +68,29 @@ func TestFromAndQuery(t *testing.T) {
 		}
 	}
 }
+
+func TestAKeyIsAPersonsOnlyByTheRule(t *testing.T) {
+	p, err := ParsePeople(`^(?:dev|rnd)--([^-]+)--`, "@Example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"dev--Ada--max":          "ada@example.com",
+		"rnd--bob--standard":     "bob@example.com",
+		"app--1--team--svc--job": "",
+		"dev----max":             "",
+	} {
+		if got := p.Of(key); got != want {
+			t.Errorf("%s is %q's, not %q", key, want, got)
+		}
+	}
+	if none, _ := ParsePeople("", ""); none.Of("dev--ada--max") != "" {
+		t.Error("with no rule a key is no one's")
+	}
+	if _, err := ParsePeople(`^dev--`, "example.com"); err == nil {
+		t.Error("a rule with no group around the account names no one")
+	}
+	if _, err := ParsePeople(`^dev--([^-]+)--`, ""); err == nil {
+		t.Error("a rule with no domain makes no email")
+	}
+}
