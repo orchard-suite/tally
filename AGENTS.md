@@ -222,7 +222,8 @@ or judged. Tests that
   which a shipper withdraws all its machine posted, and
   `GET /v1/cost/days`, `GET /v1/cost/forecast`, `GET /v1/cost/diff`,
   `GET /v1/cost/explain`, and `GET /v1/cost/months`
-  and the MCP tools at `/mcp` to a cost token,
+  and the MCP tools at `/mcp` to a cost token, `GET /v1/gateway/keys` to
+  a gateway reader's token (`GATEWAY_TOKENS`, a detail reader),
   `GET /v1/machine/burn`, what a job takes of each Claude limit window,
   or one of the machine's runs (a person asks `GET /v1/burn` on the
   session port, and names no run),

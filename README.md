@@ -406,10 +406,13 @@ the machines saw), its models, and its AI by program. Without the gateway
 it shows each billed month beside what the machines collected.
 `GET /v1/costs` carries it as `reconciliation`.
 
-What each gateway key used in a month, and its share of the bill's basis in
-proportion to what its calls cost at API prices, is
+What each gateway key used in a month, day by day, and its share of the
+bill's basis in proportion to what its calls cost at API prices, is
 `GET /v1/gateway/keys?month=2026-10`. A key names a person or an app, so
-only `DETAIL_ROLE` sees it, on the board and on the wire.
+only `DETAIL_ROLE` sees it on the board, and only a gateway reader's token
+(`GATEWAY_TOKENS`, such as a Vantage hub's) on the API port. A key is a
+person's by the estate's rule (`GATEWAY_PERSON`, `GATEWAY_PERSON_DOMAIN`),
+which names the person by email; a key it does not match is an app's.
 
 ### The cost ledger
 
@@ -747,6 +750,8 @@ page's telemetry goes through `POST /api/telemetry` as the Faro app
 | `ORRERY_READ_TOKEN` | off | An Orrery access token whose role holds no permission; with `ORRERY_URL`, the `billed` collector reads the bill |
 | `BILLED_INTERVAL` | `1h` | How often the bill is read |
 | `GATEWAY_WORKSPACE` | off | The Log Analytics workspace id an AI gateway's token metrics land in; the `gateway` collector reads it with the Azure identity (any role that may query it, such as Reader) |
+| `GATEWAY_PERSON`, `GATEWAY_PERSON_DOMAIN` | off | Whose a key is: a pattern whose first group is the person's account in the key, such as `^(?:dev\|rnd)--([^-]+)--`, and the domain of their email. A key it does not match is an app's |
+| `GATEWAY_TOKENS` | empty | `name=<sha256 hex of its token>,...`: who may read what each gateway key used on the API port, such as a Vantage hub |
 | `GATEWAY_MONTHS`, `GATEWAY_INTERVAL` | `6`, `1h` | How many whole months before this one the gateway is read over, and how often |
 | `ORRERY_CLUSTER` | off | The cluster name the catalog keys namespaces under (`<cluster>/<namespace>`, as Orrery's Kubernetes pusher writes them), such as `cluster-a`; the writer is off without it |
 | `CATALOG_INTERVAL` | `15m` | How often the namespace costs and the uses are written to the catalog |

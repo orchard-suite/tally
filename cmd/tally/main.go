@@ -305,7 +305,11 @@ func run(ctx context.Context, log *slog.Logger) error {
 			}
 		}
 	}
-	costTokens, err := server.ParseCostTokens(os.Getenv("COST_TOKENS"))
+	costTokens, err := server.ParseReaders("COST_TOKENS", os.Getenv("COST_TOKENS"))
+	if err != nil {
+		return err
+	}
+	gatewayTokens, err := server.ParseReaders("GATEWAY_TOKENS", os.Getenv("GATEWAY_TOKENS"))
 	if err != nil {
 		return err
 	}
@@ -327,7 +331,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	srv, err := server.New(server.Config{Role: os.Getenv("REQUIRED_ROLE"), Prometheus: prom, Version: version, Agents: ag, DetailRole: os.Getenv("DETAIL_ROLE"), AdminRole: os.Getenv("ADMIN_ROLE"), Zone: zone, Ledger: ledgerAnswers, Explain: explainer, CostTokens: costTokens}, sources, inst, relay, log)
+	srv, err := server.New(server.Config{Role: os.Getenv("REQUIRED_ROLE"), Prometheus: prom, Version: version, Agents: ag, DetailRole: os.Getenv("DETAIL_ROLE"), AdminRole: os.Getenv("ADMIN_ROLE"), Zone: zone, Ledger: ledgerAnswers, Explain: explainer, CostTokens: costTokens, GatewayTokens: gatewayTokens}, sources, inst, relay, log)
 	if err != nil {
 		return err
 	}

@@ -9,6 +9,11 @@
 // the pod's Azure identity (any role that may query the workspace, such as
 // Reader). It reads the current month and the GATEWAY_MONTHS (default 6)
 // before it, whole, every GATEWAY_INTERVAL (default an hour).
+//
+// A key belongs to a person by the estate's rule: GATEWAY_PERSON is a
+// pattern whose first group is the person's account in the key, and
+// GATEWAY_PERSON_DOMAIN the domain of their email. A key the pattern does
+// not match is an app's.
 package gateway
 
 import (
@@ -21,6 +26,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,7 +55,49 @@ type Row struct {
 	// Model is the bare model name, or empty on days before the gateway
 	// tagged its token metrics with the model.
 	Model string `json:"model"`
+	// Person is the email of the person the key belongs to, by the
+	// estate's rule; empty for an app's key or with no rule.
+	Person string `json:"person,omitempty"`
 	agents.Tokens
+}
+
+// People is the estate's rule for whose a key is.
+type People struct {
+	pattern *regexp.Regexp
+	domain  string
+}
+
+// ParsePeople reads the rule: pattern's first group is the person's
+// account in a key, and domain the domain of their email. An empty pattern
+// is no rule: every key is no one's.
+func ParsePeople(pattern, domain string) (People, error) {
+	if pattern = strings.TrimSpace(pattern); pattern == "" {
+		return People{}, nil
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return People{}, fmt.Errorf("GATEWAY_PERSON: %w", err)
+	}
+	if re.NumSubexp() < 1 {
+		return People{}, errors.New("GATEWAY_PERSON needs a group around the account, such as ^dev--([^-]+)--")
+	}
+	domain = strings.TrimPrefix(strings.TrimSpace(domain), "@")
+	if domain == "" {
+		return People{}, errors.New("GATEWAY_PERSON needs GATEWAY_PERSON_DOMAIN, the domain of the people's email")
+	}
+	return People{pattern: re, domain: strings.ToLower(domain)}, nil
+}
+
+// Of is the email of the person key belongs to, or empty.
+func (p People) Of(key string) string {
+	if p.pattern == nil {
+		return ""
+	}
+	m := p.pattern.FindStringSubmatch(key)
+	if len(m) < 2 || m[1] == "" {
+		return ""
+	}
+	return strings.ToLower(m[1]) + "@" + p.domain
 }
 
 // Snapshot is one round's rows, oldest day first.
@@ -189,6 +237,7 @@ func count(v any) (int64, error) {
 
 // Collector reads the workspace every interval.
 type Collector struct {
+	people    People
 	workspace string
 	months    int
 	zone      *time.Location
@@ -221,7 +270,11 @@ func FromEnv(log *slog.Logger, inst *collect.Instruments, zone *time.Location) (
 	if zone == nil {
 		zone = time.UTC
 	}
-	c := &Collector{workspace: ws, months: months, zone: zone, token: azure.Tokens(id, LogAnalytics),
+	people, err := ParsePeople(os.Getenv("GATEWAY_PERSON"), os.Getenv("GATEWAY_PERSON_DOMAIN"))
+	if err != nil {
+		return nil, err
+	}
+	c := &Collector{people: people, workspace: ws, months: months, zone: zone, token: azure.Tokens(id, LogAnalytics),
 		client: &http.Client{Timeout: 2 * time.Minute}, log: log, inst: inst,
 		interval: collect.Interval(os.Getenv("GATEWAY_INTERVAL"), time.Hour)}
 	return c, c.register()
@@ -261,6 +314,9 @@ func (c *Collector) round(ctx context.Context) error {
 	}
 	if len(rows) == 0 {
 		return errors.New("the workspace holds no gateway token metric in the window")
+	}
+	for i := range rows {
+		rows[i].Person = c.people.Of(rows[i].Key)
 	}
 	c.latest.Store(&Snapshot{At: now.UTC(), From: from.Format(time.DateOnly), Rows: rows})
 	c.log.InfoContext(ctx, "gateway read", "rows", len(rows), "from", from.Format(time.DateOnly))
