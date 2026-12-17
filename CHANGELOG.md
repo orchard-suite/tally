@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.24.0](https://github.com/orchard-suite/tally/compare/v1.23.0...v1.24.0) (2026-12-17)
+
+### Features
+
+* **tally:** gateway keys say when they were read ([4457c07](https://github.com/orchard-suite/tally/commit/4457c074249faf60a20d0ea00bd588d76fbe4dfd))
+
 ## [1.23.0](https://github.com/orchard-suite/tally/compare/v1.22.0...v1.23.0) (2026-12-17)
 
 ### Features
