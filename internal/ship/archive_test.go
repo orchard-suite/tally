@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/orchard-suite/tally/internal/agents"
+	"github.com/orchard-suite/tally/usage"
 )
 
 func TestADeletedTranscriptIsReadFromTheArchive(t *testing.T) {
@@ -40,7 +40,7 @@ func TestADeletedTranscriptIsReadFromTheArchive(t *testing.T) {
 
 	// What one shipper posts from the transcripts...
 	post := func(projects string) *fakeTally {
-		tally := &fakeTally{works: map[string]agents.Work{}, convs: map[string]agents.Conversation{}, buckets: map[string]agents.Bucket{}}
+		tally := &fakeTally{works: map[string]usage.Work{}, convs: map[string]usage.Conversation{}, buckets: map[string]usage.Bucket{}}
 		srv := httptest.NewServer(tally)
 		defer srv.Close()
 		state := filepath.Join(t.TempDir(), "ship.json")

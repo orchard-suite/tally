@@ -1,6 +1,8 @@
 package agents
 
 import (
+	"github.com/orchard-suite/tally/usage"
+
 	"context"
 	"os"
 	"path/filepath"
@@ -74,7 +76,7 @@ func TestRunOf(t *testing.T) {
 		"claude:" + run:               run,
 		"claude:" + run + "/agent-a1": run,
 		"ion:conv-1":                  "conv-1",
-		Bare("claude:" + run):         "",
+		usage.Bare("claude:" + run):   "",
 	} {
 		if got := RunOf(conv); got != want {
 			t.Errorf("RunOf(%q) = %q, want %q", conv, got, want)
@@ -272,5 +274,24 @@ func TestHourShareIsTheEstatesSplitOfCacheWrites(t *testing.T) {
 	share, ok, err := s.HourShare(ctx, at.Add(-time.Hour), at.Add(time.Hour))
 	if err != nil || !ok || share != 0.8 {
 		t.Fatalf("share = %v %v %v, want 0.8 of the span's writes", share, ok, err)
+	}
+}
+
+func TestPeopleNameAMachineByItsCertificateAndKeepAnUnnamedOneApart(t *testing.T) {
+	prices := Prices{"claude-opus-5-5": {Output: 1}}.Table()
+	at := time.Date(2026, 12, 1, 23, 30, 0, 0, time.UTC)
+	rows := []Row{
+		{Machine: "demo-mac", Model: "claude-opus-5-5", Minute: at, Tokens: Tokens{Output: 2_000_000}},
+		{Machine: "demo-mac", Model: "claude-opus-5-5", Minute: at.Add(time.Hour), Tokens: Tokens{Output: 1_000_000}},
+		{Machine: "spare", Model: "claude-opus-5-5", Minute: at, Tokens: Tokens{Output: 1_000_000}},
+	}
+	chicago, _ := time.LoadLocation("America/Chicago")
+	got := BuildPeople(rows, prices, map[string]string{"demo-mac": "user@example.com"}, map[string]string{"demo-mac": "A User"}, chicago)
+	if len(got) != 2 || got[0].Person != "user@example.com" || got[1].Person != "" || got[1].Machines[0] != "spare" {
+		t.Fatalf("people: %+v", got)
+	}
+	// 23:30 UTC is still 1 December in Chicago; an hour later is too.
+	if len(got[0].Days) != 1 || got[0].Days[0].Day != "2026-12-01" || got[0].Cost != got[0].Days[0].Cost {
+		t.Fatalf("days are the zone's: %+v", got[0].Days)
 	}
 }

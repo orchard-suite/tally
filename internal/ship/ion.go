@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/orchard-suite/tally/internal/agents"
+	"github.com/orchard-suite/tally/usage"
 )
 
 // Ion keeps each conversation in <ion>/conversations: <id>.tree.jsonl holds
@@ -236,5 +236,5 @@ func countIon(e ionEntry, c *Conv, claim Claim) {
 	}
 	u := m.Usage
 	// Ion asks for Anthropic's default cache, which is kept five minutes.
-	add(c, key, m.Model, time.UnixMilli(e.Timestamp), agents.Tokens{Requests: 1, Input: u.Input, CacheWrite5m: u.CacheCreation, CacheRead: u.CacheRead, Output: u.Output})
+	add(c, key, m.Model, time.UnixMilli(e.Timestamp), usage.Tokens{Requests: 1, Input: u.Input, CacheWrite5m: u.CacheCreation, CacheRead: u.CacheRead, Output: u.Output})
 }

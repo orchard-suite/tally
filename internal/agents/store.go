@@ -24,7 +24,7 @@ func OpenStore(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(4)
-	if _, err := db.Exec(schema + runSchema); err != nil {
+	if _, err := db.Exec(schema + runSchema + deviceSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("agents store: %w", err)
 	}

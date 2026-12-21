@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/orchard-suite/tally/internal/agents"
+	"github.com/orchard-suite/tally/usage"
 )
 
 // A transcript with a command typed before the first reply, a reply written
@@ -33,11 +33,11 @@ func TestReadCountsEachUseOnceByName(t *testing.T) {
 	}
 	m0, m1 := minute("2026-11-15T10:00:00Z").Unix(), minute("2026-11-15T10:01:00Z").Unix()
 	want := map[UseKey]int64{
-		{Model: "", Kind: agents.UseCommand, Name: "orrery:orrery-catalog", Minute: m0}:                                  1,
-		{Model: "claude-opus-5-5", Kind: agents.UseTool, Name: "Bash", Minute: m0}:                                       1,
-		{Model: "claude-opus-5-5", Kind: agents.UseTool, Name: "Skill", Minute: m0}:                                      1,
-		{Model: "claude-opus-5-5", Kind: agents.UseSkill, Name: "orrery:orrery-model", Minute: m0}:                       1,
-		{Model: "claude-opus-5-5", Kind: agents.UseTool, Name: "mcp__plugin_orrery_orrery__search_entities", Minute: m1}: 1,
+		{Model: "", Kind: usage.UseCommand, Name: "orrery:orrery-catalog", Minute: m0}:                                  1,
+		{Model: "claude-opus-5-5", Kind: usage.UseTool, Name: "Bash", Minute: m0}:                                       1,
+		{Model: "claude-opus-5-5", Kind: usage.UseTool, Name: "Skill", Minute: m0}:                                      1,
+		{Model: "claude-opus-5-5", Kind: usage.UseSkill, Name: "orrery:orrery-model", Minute: m0}:                       1,
+		{Model: "claude-opus-5-5", Kind: usage.UseTool, Name: "mcp__plugin_orrery_orrery__search_entities", Minute: m1}: 1,
 	}
 	if len(c.Uses) != len(want) {
 		t.Fatalf("uses = %v, want %v", c.Uses, want)
@@ -54,7 +54,7 @@ func TestReadCountsEachUseOnceByName(t *testing.T) {
 	if _, err := Read(strings.NewReader(usesTranscript), c, &info, claim); err != nil {
 		t.Fatal(err)
 	}
-	if c.Uses[UseKey{Model: "claude-opus-5-5", Kind: agents.UseTool, Name: "Bash", Minute: m0}] != 1 {
+	if c.Uses[UseKey{Model: "claude-opus-5-5", Kind: usage.UseTool, Name: "Bash", Minute: m0}] != 1 {
 		t.Error("a tool call read twice is counted once")
 	}
 }
@@ -98,7 +98,7 @@ func TestChangesOffTheRouteSendOnlyAPluginsUseAndBare(t *testing.T) {
 	names := map[string]bool{}
 	for _, u := range b.Uses {
 		names[u.Name] = true
-		if u.Conversation != agents.Bare(id) || strings.Contains(u.Conversation, session) {
+		if u.Conversation != usage.Bare(id) || strings.Contains(u.Conversation, session) {
 			t.Errorf("%s is posted bare, never under its conversation: %q", u.Name, u.Conversation)
 		}
 	}
@@ -130,7 +130,7 @@ func TestReadCountsTheTokensEachSkillDroveOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	m0 := minute("2026-11-15T10:00:00Z").Unix()
-	want := map[SkillKey]agents.Tokens{
+	want := map[SkillKey]usage.Tokens{
 		{Model: "claude-opus-5-5", Skill: "orrery:orrery-model", Minute: m0}: {Requests: 1, Input: 10, CacheRead: 100, Output: 5},
 		{Model: "claude-opus-5-5", Skill: "report", Minute: m0}:              {Requests: 1, Input: 1, Output: 2},
 	}

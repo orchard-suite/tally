@@ -358,7 +358,43 @@ on each step's boundary in the board's zone, and at `to`. Quota readings
 are kept in the store every 15 minutes, read from `PROMETHEUS_URL` from
 30 days back on the first round, so drawdown outlives the metric store.
 
+### Through Tender
+
+Tender, the suite's device agent, carries Tally's reader
+(`github.com/orchard-suite/tally/reader`) and posts what it reads to
+`/tender/v1/readers/tally` on the API port, behind platformkit's device
+door (ORC-0018, ORC-3009). It reads what `tally ship` reads, as the person,
+on macOS and Windows, with no token: the device certificate names the
+machine and its person.
+
+- **The whole history, then what grows.** The reader keeps its place on
+  the machine (the user configuration folder, `tally/reader`). Its first
+  read takes every transcript still there, and every kept copy, and cuts
+  it into parts of at most 5,000 records, kept in a spool beside its place.
+- **Nothing is lost on the way.** Tally's answer names the last part it
+  took (`look.took`); a part leaves the spool only then, so a post that
+  never arrived is sent again. Every record is an upsert, so a part sent
+  twice is stored once.
+- **A minute while behind.** A device with parts waiting is asked again in
+  a minute; a caught-up one every `TENDER_EVERY_MINUTES`.
+- **The machine's name.** A device is kept under the host name it reports
+  the first time, unless another device holds it, so a machine that posted
+  with a token keeps its history. Its person is its certificate's.
+- **The reader's settings** in Tender's `tender.yaml`: `route` or `except`
+  (an AI gateway's host, as `SHIP_ROUTE` and `SHIP_EXCEPT`), and
+  `claude_url`, where Claude Code sends its requests when its settings do
+  not say.
+
+Each person's agent work in a month, day by day at API prices, with the
+machines it came from, is `GET /v1/agents/people?month=2026-12` on the API
+port, for a gateway reader's token (`GATEWAY_TOKENS`). A person is a
+device's certificate's, else the machine's `MACHINE_OWNERS` name.
+
 ### A managed fleet
+
+A machine with Tender reports through it, above; this is the way for one
+without it.
+
 
 A fleet installs the shipper silently and enrolls itself; nobody signs in
 and nobody keeps a list. Each release publishes the shipper for macOS and
@@ -751,13 +787,17 @@ page's telemetry goes through `POST /api/telemetry` as the Faro app
 | `BILLED_INTERVAL` | `1h` | How often the bill is read |
 | `GATEWAY_WORKSPACE` | off | The Log Analytics workspace id an AI gateway's token metrics land in; the `gateway` collector reads it with the Azure identity (any role that may query it, such as Reader) |
 | `GATEWAY_PERSON`, `GATEWAY_PERSON_DOMAIN` | off | Whose a key is: a pattern whose first group is the person's account in the key, such as `^(?:dev\|rnd)--([^-]+)--`, and the domain of their email. A key it does not match is an app's |
-| `GATEWAY_TOKENS` | empty | `name=<sha256 hex of its token>,...`: who may read what each gateway key used on the API port, such as a Vantage hub |
+| `GATEWAY_TOKENS` | empty | `name=<sha256 hex of its token>,...`: who may read what each gateway key used, and each person's agent work, on the API port, such as a Vantage hub |
 | `GATEWAY_MONTHS`, `GATEWAY_INTERVAL` | `6`, `1h` | How many whole months before this one the gateway is read over, and how often |
 | `ORRERY_CLUSTER` | off | The cluster name the catalog keys namespaces under (`<cluster>/<namespace>`, as Orrery's Kubernetes pusher writes them), such as `cluster-a`; the writer is off without it |
 | `CATALOG_INTERVAL` | `15m` | How often the namespace costs and the uses are written to the catalog |
 | `ORRERY_USES` | off | `blueprint=template,...`: where the `uses` writer counts plugins and skills, each template naming `{plugin}`, and a skill's also `{skill}` |
 | `AGENTS_DB` | off | The agent store, one SQLite file; the `agents` collector and `POST /v1/usage` are off without it |
 | `SHIP_TOKENS` | empty | `machine=<sha256 hex of its token>,...`: who may post agent usage, and as which machine |
+| `DEVICE_CA_FILE` | off | The estate's device authority, as PEM; with `AGENTS_DB`, machines report agent work through Tender. Off without it |
+| `PUBLIC_URL` | | The origin devices reach tally at, such as `https://tally.example.com`, which each device's assertion names; needed with `DEVICE_CA_FILE` |
+| `DEVICE_ID_FROM`, `DEVICE_PERSON_FROM` | `cn`, `email,upn` | Where the device certificate names the device and its person (platformkit's `device` package) |
+| `TENDER_EVERY_MINUTES` | `15` | How often a caught-up device reports through Tender |
 | `VIEW_TOKENS` | empty | `machine+machine=<sha256 hex of its token>,...`: who may read the views, and which machines each sees |
 | `DETAIL_ROLE` | empty | The bare front-door role a person needs to see agent spend by user. Empty shows it to everyone the board admits. This role alone also opens the board |
 | `ADMIN_ROLE` | empty | The bare front-door role a person needs to see the work itself: each work and conversation, with titles, projects, timelines, and child agents. An admin sees spend by user too. Empty shows it to everyone who sees spend by user. This role alone also opens the board |

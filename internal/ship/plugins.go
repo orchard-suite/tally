@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/orchard-suite/tally/internal/agents"
+	"github.com/orchard-suite/tally/usage"
 )
 
 // ReadInstalled reads the plugins Claude Code has installed from its own
@@ -18,8 +18,8 @@ import (
 // newest install's folder the skills and commands it lists to the agent
 // (Listings). Where it is on disk is never posted. A missing file is a
 // machine with no plugins.
-func ReadInstalled(path string) (agents.Installed, error) {
-	out := agents.Installed{Plugins: []agents.InstalledPlugin{}}
+func ReadInstalled(path string) (usage.Installed, error) {
+	out := usage.Installed{Plugins: []usage.InstalledPlugin{}}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return out, nil
@@ -51,7 +51,7 @@ func ReadInstalled(path string) (agents.Installed, error) {
 				version, folder = i.Version, i.InstallPath
 			}
 		}
-		out.Plugins = append(out.Plugins, agents.InstalledPlugin{Name: name, Marketplace: marketplace, Version: version, Skills: Listings(name, folder)})
+		out.Plugins = append(out.Plugins, usage.InstalledPlugin{Name: name, Marketplace: marketplace, Version: version, Skills: Listings(name, folder)})
 	}
 	sort.Slice(out.Plugins, func(a, b int) bool {
 		if out.Plugins[a].Name != out.Plugins[b].Name {
@@ -59,8 +59,8 @@ func ReadInstalled(path string) (agents.Installed, error) {
 		}
 		return out.Plugins[a].Marketplace < out.Plugins[b].Marketplace
 	})
-	if len(out.Plugins) > agents.MaxInstalled {
-		out.Plugins = out.Plugins[:agents.MaxInstalled]
+	if len(out.Plugins) > usage.MaxInstalled {
+		out.Plugins = out.Plugins[:usage.MaxInstalled]
 	}
 	return out, nil
 }
@@ -72,7 +72,7 @@ func ReadInstalled(path string) (agents.Installed, error) {
 // skill is skills/<name>/SKILL.md, a command commands/<name>.md; the name in
 // a skill's front matter wins over its folder's. No folder, or one that
 // cannot be read, lists nothing.
-func Listings(plugin, folder string) []agents.Listing {
+func Listings(plugin, folder string) []usage.Listing {
 	if folder == "" {
 		return nil
 	}
@@ -81,7 +81,7 @@ func Listings(plugin, folder string) []agents.Listing {
 	commands, _ := filepath.Glob(filepath.Join(folder, "commands", "*.md"))
 	files = append(skills, commands...)
 	seen := map[string]bool{}
-	var out []agents.Listing
+	var out []usage.Listing
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -101,8 +101,8 @@ func Listings(plugin, folder string) []agents.Listing {
 		}
 		seen[name] = true
 		chars := len(plugin) + 1 + len(name) + len(fm["description"]) + len(fm["when_to_use"])
-		out = append(out, agents.Listing{Name: name, Tokens: int64((chars + 2) / 3)})
-		if len(out) == agents.MaxListings {
+		out = append(out, usage.Listing{Name: name, Tokens: int64((chars + 2) / 3)})
+		if len(out) == usage.MaxListings {
 			break
 		}
 	}

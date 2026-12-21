@@ -1,4 +1,4 @@
-package ship
+package client
 
 import (
 	"context"
@@ -46,7 +46,10 @@ func CostConfig() (url, token string, err error) {
 	}
 	token = os.Getenv("TALLY_TOKEN")
 	if token == "" {
-		f := env("TALLY_TOKEN_FILE", filepath.Join(dir, "ship-token"))
+		f := os.Getenv("TALLY_TOKEN_FILE")
+		if f == "" {
+			f = filepath.Join(dir, "ship-token")
+		}
 		if token, err = readTrim(f); err != nil {
 			return "", "", fmt.Errorf("the machine's token: %w", err)
 		}

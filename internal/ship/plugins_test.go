@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/orchard-suite/tally/internal/agents"
+	"github.com/orchard-suite/tally/usage"
 )
 
 const installedFile = `{"version":2,"plugins":{
@@ -27,7 +27,7 @@ func TestReadInstalledReadsNamesMarketplacesAndVersionsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []agents.InstalledPlugin{{Name: "orrery", Marketplace: "estate", Version: "1.3.0"}, {Name: "vantage", Marketplace: "estate", Version: "2.0.0"}}
+	want := []usage.InstalledPlugin{{Name: "orrery", Marketplace: "estate", Version: "1.3.0"}, {Name: "vantage", Marketplace: "estate", Version: "2.0.0"}}
 	if !reflect.DeepEqual(got.Plugins, want) {
 		t.Fatalf("one plugin a machine, its newest version, and none with no install: %+v", got.Plugins)
 	}
@@ -106,7 +106,7 @@ func TestListingsCountEachSkillAndCommandAPluginListsAsTheAgentDoes(t *testing.T
 	write("skills/folded/SKILL.md", "---\ndescription: >\n  Read the\n  catalog.\n---\n")
 	write("commands/sync.md", "# no front matter\n")
 	got := Listings("orrery", dir)
-	want := []agents.Listing{
+	want := []usage.Listing{
 		{Name: "folded", Tokens: int64((len("orrery:folded") + len("Read the catalog.") + 2) / 3)},
 		{Name: "orrery-model", Tokens: int64((len("orrery:orrery-model") + len("Put something in the catalog.") + 2) / 3)},
 		{Name: "sync", Tokens: int64((len("orrery:sync") + 2) / 3)},

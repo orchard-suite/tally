@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/orchard-suite/tally/internal/agents"
+	"github.com/orchard-suite/tally/usage"
 )
 
 // Claude Code writes one transcript per session at
@@ -60,7 +60,7 @@ type SubagentMeta struct {
 type Conv struct {
 	// Seen are the replies and tool calls this conversation claimed.
 	Seen    map[uint64]struct{}
-	Buckets map[BucketKey]agents.Tokens
+	Buckets map[BucketKey]usage.Tokens
 	// Dirty are the buckets changed since the last post.
 	Dirty map[BucketKey]struct{}
 	// Uses are the skills, commands, and tools it used, by minute.
@@ -69,7 +69,7 @@ type Conv struct {
 	DirtyUses map[UseKey]struct{}
 	// Skills are the tokens of the replies each skill drove, by model and
 	// minute.
-	Skills map[SkillKey]agents.Tokens
+	Skills map[SkillKey]usage.Tokens
 	// DirtySkills are the skills' minutes changed since the last post.
 	DirtySkills map[SkillKey]struct{}
 	// Turns are what started its work, by minute.
@@ -121,8 +121,8 @@ type BucketKey struct {
 
 // NewConv is an empty conversation.
 func NewConv() *Conv {
-	return &Conv{Seen: map[uint64]struct{}{}, Buckets: map[BucketKey]agents.Tokens{}, Dirty: map[BucketKey]struct{}{}, Uses: map[UseKey]int64{}, DirtyUses: map[UseKey]struct{}{},
-		Skills: map[SkillKey]agents.Tokens{}, DirtySkills: map[SkillKey]struct{}{},
+	return &Conv{Seen: map[uint64]struct{}{}, Buckets: map[BucketKey]usage.Tokens{}, Dirty: map[BucketKey]struct{}{}, Uses: map[UseKey]int64{}, DirtyUses: map[UseKey]struct{}{},
+		Skills: map[SkillKey]usage.Tokens{}, DirtySkills: map[SkillKey]struct{}{},
 		Turns: map[int64]Turns{}, DirtyTurns: map[int64]struct{}{}}
 }
 
@@ -346,9 +346,9 @@ func uses(e entry, c *Conv, claim Claim) {
 			continue
 		}
 		c.Seen[key] = struct{}{}
-		use(c, m.Model, agents.UseTool, b.Name, e.Timestamp)
+		use(c, m.Model, usage.UseTool, b.Name, e.Timestamp)
 		if b.Name == "Skill" && b.Input.Skill != "" {
-			use(c, m.Model, agents.UseSkill, b.Input.Skill, e.Timestamp)
+			use(c, m.Model, usage.UseSkill, b.Input.Skill, e.Timestamp)
 		}
 	}
 }
@@ -377,7 +377,7 @@ func typed(e entry, c *Conv, claim Claim) {
 		return
 	}
 	c.Seen[key] = struct{}{}
-	use(c, c.Model, agents.UseCommand, name, e.Timestamp)
+	use(c, c.Model, usage.UseCommand, name, e.Timestamp)
 }
 
 // use counts one use into its minute.
@@ -413,7 +413,7 @@ func count(e entry, c *Conv, claim Claim) {
 		return
 	}
 	u := m.Usage
-	t := agents.Tokens{Requests: 1, Input: u.Input, CacheRead: u.CacheRead, Output: u.Output}
+	t := usage.Tokens{Requests: 1, Input: u.Input, CacheRead: u.CacheRead, Output: u.Output}
 	// The split by how long a write is kept, when the transcript has it;
 	// otherwise every write is the five-minute kind, the API's default.
 	if u.Ephemeral != nil && u.Ephemeral.FiveMinutes+u.Ephemeral.OneHour == u.CacheCreation {
@@ -432,7 +432,7 @@ func count(e entry, c *Conv, claim Claim) {
 }
 
 // add counts one reply's tokens into its model's minute.
-func add(c *Conv, key uint64, model string, at time.Time, t agents.Tokens) {
+func add(c *Conv, key uint64, model string, at time.Time, t usage.Tokens) {
 	c.Seen[key] = struct{}{}
 	c.Model = model
 	k := BucketKey{Model: model, Sub: c.Sub, Minute: at.UTC().Truncate(time.Minute).Unix()}
