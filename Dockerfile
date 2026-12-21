@@ -10,6 +10,8 @@ RUN go mod download
 COPY VERSION ./
 COPY cmd ./cmd
 COPY internal ./internal
+COPY reader ./reader
+COPY usage ./usage
 RUN version=$(cut -d' ' -f1 VERSION) \
  && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w -X main.version=$version" -o /out/tally ./cmd/tally
 
