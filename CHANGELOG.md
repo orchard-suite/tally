@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.25.0](https://github.com/orchard-suite/tally/compare/v1.24.0...v1.25.0) (2026-12-21)
+
+### Features
+
+* **tally:** devices report agent work via tender ([5772554](https://github.com/orchard-suite/tally/commit/577255424d573747e8411e4cd478fc5082c758e6))
+
 ## [1.24.0](https://github.com/orchard-suite/tally/compare/v1.23.0...v1.24.0) (2026-12-17)
 
 ### Features
