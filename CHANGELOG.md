@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.25.2](https://github.com/orchard-suite/tally/compare/v1.25.1...v1.25.2) (2026-12-21)
+
+### Bug Fixes
+
+* **tally:** name a device by its host in lower case ([6363154](https://github.com/orchard-suite/tally/commit/636315421e5f15ce2d24394a755dc625b8739d07))
+
 ## [1.25.1](https://github.com/orchard-suite/tally/compare/v1.25.0...v1.25.1) (2026-12-21)
 
 ### Bug Fixes
