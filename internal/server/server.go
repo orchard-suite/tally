@@ -28,6 +28,7 @@ import (
 	"github.com/orchard-suite/tally/internal/explain"
 	"github.com/orchard-suite/tally/internal/ledger"
 	"github.com/orchard-suite/tally/internal/pool"
+	"github.com/orchard-suite/tally/internal/tender"
 
 	// The board's day is the viewer's, named by zone; the image has no
 	// zone files of its own.
@@ -66,6 +67,10 @@ type Config struct {
 	// Agents, when set, is the agent store: shippers post to it on the API
 	// port and the board reads its days.
 	Agents *agents.Collector
+	// Devices, when set, is the tally reader's address behind the device
+	// door: machines report their agent work through Tender to it on the
+	// API port.
+	Devices http.Handler
 	// DetailRole is the bare role a person needs to see agent spend by
 	// user: each machine's cost, tokens, agent hours, and works. AdminRole
 	// is the bare role a person needs to see the work itself: each work and
@@ -206,6 +211,10 @@ func (s *Server) API() http.Handler {
 		mux.HandleFunc("GET /v1/runs/{run}", s.cfg.Agents.RunPrice)
 		mux.HandleFunc("GET /v1/views/{view}", s.cfg.Agents.View)
 	}
+	if s.cfg.Devices != nil {
+		mux.Handle("GET "+tender.Path, s.cfg.Devices)
+		mux.Handle("POST "+tender.Path, s.cfg.Devices)
+	}
 	if s.cfg.Ledger != nil {
 		mux.HandleFunc("GET /v1/cost/days", s.costReader(s.costDays))
 		mux.HandleFunc("GET /v1/cost/forecast", s.costReader(s.costForecast))
@@ -216,6 +225,9 @@ func (s *Server) API() http.Handler {
 	}
 	if s.sources.Gateway != nil {
 		mux.HandleFunc("GET /v1/gateway/keys", s.reader(s.cfg.GatewayTokens, "gateway", s.keys))
+	}
+	if s.cfg.Agents != nil {
+		mux.HandleFunc("GET /v1/agents/people", s.reader(s.cfg.GatewayTokens, "gateway", s.agentPeople))
 	}
 	return telemetry.Handler(mux, "api")
 }

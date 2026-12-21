@@ -22,6 +22,7 @@ import (
 
 	"github.com/orchard-suite/tally/internal/agents"
 	"github.com/orchard-suite/tally/internal/catalog"
+	"github.com/orchard-suite/tally/internal/client"
 	"github.com/orchard-suite/tally/internal/collect"
 	"github.com/orchard-suite/tally/internal/collect/actions"
 	"github.com/orchard-suite/tally/internal/collect/advisor"
@@ -43,6 +44,7 @@ import (
 	"github.com/orchard-suite/tally/internal/ledger"
 	"github.com/orchard-suite/tally/internal/server"
 	"github.com/orchard-suite/tally/internal/ship"
+	"github.com/orchard-suite/tally/internal/tender"
 )
 
 // version is set at build time from VERSION.
@@ -331,7 +333,15 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	srv, err := server.New(server.Config{Role: os.Getenv("REQUIRED_ROLE"), Prometheus: prom, Version: version, Agents: ag, DetailRole: os.Getenv("DETAIL_ROLE"), AdminRole: os.Getenv("ADMIN_ROLE"), Zone: zone, Ledger: ledgerAnswers, Explain: explainer, CostTokens: costTokens, GatewayTokens: gatewayTokens}, sources, inst, relay, log)
+	var devices http.Handler
+	if ag != nil {
+		if devices, err = tender.FromEnv(ag.Store(), log); err != nil {
+			return err
+		}
+	} else if os.Getenv("DEVICE_CA_FILE") != "" {
+		return errors.New("DEVICE_CA_FILE: devices report agent work, which needs AGENTS_DB")
+	}
+	srv, err := server.New(server.Config{Role: os.Getenv("REQUIRED_ROLE"), Prometheus: prom, Version: version, Agents: ag, Devices: devices, DetailRole: os.Getenv("DETAIL_ROLE"), AdminRole: os.Getenv("ADMIN_ROLE"), Zone: zone, Ledger: ledgerAnswers, Explain: explainer, CostTokens: costTokens, GatewayTokens: gatewayTokens}, sources, inst, relay, log)
 	if err != nil {
 		return err
 	}
@@ -403,11 +413,11 @@ func runShip(ctx context.Context, log *slog.Logger, args []string) error {
 // shipCost is `tally ship cost <run> [since]`: the run's cost and its busy time as one JSON line on
 // stdout, and nothing else there, since a Vantage bridge reads it whole.
 func shipCost(ctx context.Context, run, since string) error {
-	base, token, err := ship.CostConfig()
+	base, token, err := client.CostConfig()
 	if err != nil {
 		return err
 	}
-	c, err := ship.Cost(ctx, base, token, run, since)
+	c, err := client.Cost(ctx, base, token, run, since)
 	if err != nil {
 		return err
 	}
@@ -441,18 +451,18 @@ func runBurn(ctx context.Context, args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected %q", fs.Arg(0))
 	}
-	base, token, err := ship.CostConfig()
+	base, token, err := client.CostConfig()
 	if err != nil {
 		return err
 	}
-	a, err := ship.Burn(ctx, base, token, q)
+	a, err := client.Burn(ctx, base, token, q)
 	if err != nil {
 		return err
 	}
 	if *asJSON {
 		return json.NewEncoder(os.Stdout).Encode(a)
 	}
-	ship.WriteBurn(os.Stdout, a)
+	client.WriteBurn(os.Stdout, a)
 	return nil
 }
 

@@ -554,6 +554,33 @@ paths:
         "401": { $ref: "#/components/responses/SignedOut" }
         "403": { $ref: "#/components/responses/NotYours" }
         "404": { $ref: "#/components/responses/GatewayOff" }
+  /v1/agents/people:
+    get:
+      operationId: listAgentPeople
+      tags: [usage]
+      summary: Each person's agent work in a month, as their machines reported it
+      description: |
+        Each person's agent work at API prices for one month, the costliest
+        first, day by day in the board's zone, with the machines it came
+        from. A person is a device certificate's, else the machine's
+        MACHINE_OWNERS name; a machine neither names is a person with no
+        name. Only a gateway reader's token reads it, on the API port. Only
+        served when the agents collector is on.
+      security:
+        - gatewayToken: []
+      parameters:
+        - name: month
+          in: query
+          description: The month, such as 2026-12, in the board's zone. This month when left out.
+          schema: { type: string }
+      responses:
+        "200":
+          description: The people.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentPeople" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/SignedOut" }
   /v1/usage:
     post:
       operationId: postUsage
@@ -1428,6 +1455,28 @@ components:
         shipped: { type: integer }
         shipped_cost: { type: number }
         priced: { type: boolean }
+    AgentPeople:
+      type: object
+      required: [month, people]
+      properties:
+        month: { type: string }
+        people:
+          type: array
+          items:
+            type: object
+            required: [person, machines, cost, days]
+            properties:
+              person: { type: string, description: "An email from a device certificate, a MACHINE_OWNERS name, or empty" }
+              machines: { type: array, items: { type: string } }
+              cost: { type: number, description: "US dollars at API prices" }
+              days:
+                type: array
+                items:
+                  type: object
+                  required: [day, cost]
+                  properties:
+                    day: { type: string, format: date }
+                    cost: { type: number }
     GatewayKeys:
       type: object
       required: [month, keys]

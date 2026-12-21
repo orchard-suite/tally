@@ -72,6 +72,13 @@ https://github.com/orchard-suite/hedge/blob/main/docs/fixtures.md.
   from its last reply to their next prompt, and a person's hours run from
   their first prompt that started work to their last; a person is a
   machine's owner, so it is the detail tier's.
+- `usage` is the batch a machine sends (the records and their limits),
+  standard library only; `internal/agents` names its types. `reader` is
+  the agent-work reader Tender carries: `internal/ship`'s rounds, kept on
+  the machine, spooled until Tally names the part it took.
+  `internal/tender` is Tally's side, behind platformkit's device door
+  (ORC-3009). `internal/client` is the commands that ask Tally
+  (`tally burn`, `tally ship cost`).
 - `internal/burn` is what a job takes of each Claude plan's limit
   windows (`GET /v1/burn`, `GET /v1/machine/burn`, `tally burn`), pure. `Fit` rates each plan's
   window in points per list-price dollar, from each account's readings and

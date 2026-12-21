@@ -2,85 +2,16 @@ package agents
 
 import (
 	"context"
-	"fmt"
 	"math"
 	"sort"
 	"strconv"
 	"time"
 )
 
-// Setup is what one session loaded when it began: the harness, its system
-// text, its tools, the skills it listed, the instruction files it read, the
-// hooks that ran, and the tool servers' instructions. It is an upsert by
-// conversation. It carries digests and sizes, never the text.
-type Setup struct {
-	Conversation string      `json:"conversation"`
-	Minute       time.Time   `json:"minute"`
-	Digest       string      `json:"digest"`
-	Parts        []SetupPart `json:"parts"`
-}
-
-// SetupPart is one thing a session loaded, with a digest of what it was and
-// the tokens it takes in every request.
-type SetupPart struct {
-	Kind   string `json:"kind"`
-	Name   string `json:"name"`
-	Digest string `json:"digest"`
-	Tokens int64  `json:"tokens"`
-}
-
-// Kinds of setup part.
-const (
-	// PartHarness is the agent's own program; its digest is its version.
-	PartHarness = "harness"
-	// PartSystem is the system text the harness sends.
-	PartSystem = "system"
-	// PartTool is one tool the session was given in full.
-	PartTool = "tool"
-	// PartSkill is one skill or command the session listed.
-	PartSkill = "skill"
-	// PartInstructions is one instruction file, named by its path.
-	PartInstructions = "instructions"
-	// PartHook is one hook that ran as the session began, named by its event
-	// and command; its tokens are what it wrote into the session.
-	PartHook = "hook"
-	// PartServer is one tool server's instructions.
-	PartServer = "server"
-)
-
-var partKinds = map[string]bool{PartHarness: true, PartSystem: true, PartTool: true, PartSkill: true, PartInstructions: true, PartHook: true, PartServer: true}
-
 // gone are the kinds a machine loads in every session, so one no session
 // loads any more has gone. An instruction file loads only in its own
 // repository, and the harness and its system text are always there.
 var gone = map[string]bool{PartTool: true, PartSkill: true, PartHook: true, PartServer: true}
-
-// MaxParts is the most parts one setup may hold.
-const MaxParts = 1000
-
-func (s Setup) validate() error {
-	if err := id("setup conversation", s.Conversation); err != nil {
-		return err
-	}
-	if s.Minute.IsZero() || !s.Minute.Equal(s.Minute.Truncate(time.Minute)) {
-		return fmt.Errorf("setup %s: minute %s is not a whole minute", s.Conversation, s.Minute)
-	}
-	if s.Digest == "" || len(s.Digest) > 64 {
-		return fmt.Errorf("setup %s: digest out of bounds", s.Conversation)
-	}
-	if len(s.Parts) > MaxParts {
-		return fmt.Errorf("setup %s: %d parts, more than %d", s.Conversation, len(s.Parts), MaxParts)
-	}
-	for _, p := range s.Parts {
-		if !partKinds[p.Kind] {
-			return fmt.Errorf("setup %s: part kind %q is not known", s.Conversation, p.Kind)
-		}
-		if p.Name == "" || len(p.Name) > maxName || len(p.Digest) > 64 || p.Tokens < 0 {
-			return fmt.Errorf("setup %s: part %q out of bounds", s.Conversation, p.Name)
-		}
-	}
-	return nil
-}
 
 // SessionSetup is one session's setup as the store keeps it.
 type SessionSetup struct {

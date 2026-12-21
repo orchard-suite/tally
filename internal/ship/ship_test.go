@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/orchard-suite/tally/internal/agents"
+	"github.com/orchard-suite/tally/usage"
 )
 
 const session = "11111111-1111-4111-8111-111111111111"
@@ -69,7 +69,7 @@ func TestReadCountsEachReplyOnce(t *testing.T) {
 	if info.Title != "Thing builder" || info.CWD != "/home/user/src/demo" {
 		t.Fatalf("info %+v: a title a person set wins", info)
 	}
-	want := map[BucketKey]agents.Tokens{
+	want := map[BucketKey]usage.Tokens{
 		{Model: "claude-opus-5-5", Minute: minute("2026-11-04T09:00:00Z").Unix()}:  {Requests: 2, Input: 15, CacheWrite5m: 200, CacheWrite1h: 1000, CacheRead: 11000, Output: 150},
 		{Model: "claude-fable-5-1", Minute: minute("2026-11-04T09:05:00Z").Unix()}: {Requests: 1, Input: 1, CacheRead: 7000, Output: 20},
 		{Model: "claude-opus-5-5", Minute: minute("2026-11-04T09:06:00Z").Unix()}:  {Requests: 1, Input: 1, CacheRead: 1, Output: 1},
@@ -89,13 +89,13 @@ func TestReadCountsEachReplyOnce(t *testing.T) {
 
 // fakeTally takes posts like tally does: every record replaces its key.
 type fakeTally struct {
-	works     map[string]agents.Work
-	convs     map[string]agents.Conversation
-	buckets   map[string]agents.Bucket
-	turns     []agents.Turn
-	uses      []agents.Use
-	setups    []agents.Setup
-	installed *agents.Installed
+	works     map[string]usage.Work
+	convs     map[string]usage.Conversation
+	buckets   map[string]usage.Bucket
+	turns     []usage.Turn
+	uses      []usage.Use
+	setups    []usage.Setup
+	installed *usage.Installed
 	posts     int
 	refuse    bool
 }
@@ -109,7 +109,7 @@ func (f *fakeTally) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "down", http.StatusServiceUnavailable)
 		return
 	}
-	var b agents.Batch
+	var b usage.Batch
 	body, _ := io.ReadAll(r.Body)
 	if err := json.Unmarshal(body, &b); err != nil || b.Validate() != nil {
 		http.Error(w, "bad", http.StatusBadRequest)
@@ -159,7 +159,7 @@ func TestRoundPostsWholeMinutesOnceAcrossCopiesAndForks(t *testing.T) {
 	dir := t.TempDir()
 	projects := filepath.Join(dir, "projects")
 	copyTree(t, filepath.Join("testdata", "projects"), projects)
-	tally := &fakeTally{works: map[string]agents.Work{}, convs: map[string]agents.Conversation{}, buckets: map[string]agents.Bucket{}}
+	tally := &fakeTally{works: map[string]usage.Work{}, convs: map[string]usage.Conversation{}, buckets: map[string]usage.Bucket{}}
 	srv := httptest.NewServer(tally)
 	defer srv.Close()
 	cfg := Config{URL: srv.URL, Token: "secret", Claude: projects, T3: filepath.Join(dir, "none.sqlite"), State: filepath.Join(dir, "state", "ship.json"), Every: time.Minute}
@@ -174,19 +174,19 @@ func TestRoundPostsWholeMinutesOnceAcrossCopiesAndForks(t *testing.T) {
 
 	lead := "claude:" + session
 	fork := lead + "/afork1"
-	if got := tally.buckets[lead+" claude-opus-5-5 2026-11-04T09:00:00Z"].Tokens; got != (agents.Tokens{Requests: 2, Input: 15, CacheWrite5m: 200, CacheWrite1h: 1000, CacheRead: 11000, Output: 150}) {
+	if got := tally.buckets[lead+" claude-opus-5-5 2026-11-04T09:00:00Z"].Tokens; got != (usage.Tokens{Requests: 2, Input: 15, CacheWrite5m: 200, CacheWrite1h: 1000, CacheRead: 11000, Output: 150}) {
 		t.Fatalf("the moved project's copy and the stream's repeats count once: %+v", got)
 	}
 	if _, ok := tally.buckets[fork+" claude-opus-5-5 2026-11-04T09:00:00Z"]; ok {
 		t.Fatal("the fork's copy of its parent's reply stays the parent's")
 	}
-	if got := tally.buckets[fork+" claude-haiku-5-5 2026-11-04T09:02:00Z"].Tokens; got != (agents.Tokens{Requests: 1, Input: 300, Output: 30}) {
+	if got := tally.buckets[fork+" claude-haiku-5-5 2026-11-04T09:02:00Z"].Tokens; got != (usage.Tokens{Requests: 1, Input: 300, Output: 30}) {
 		t.Fatalf("fork's own reply: %+v", got)
 	}
-	if c := tally.convs[fork]; c.Role != agents.Child || c.Parent != lead || c.Work != lead || c.Title != "Check the edges" {
+	if c := tally.convs[fork]; c.Role != usage.Child || c.Parent != lead || c.Work != lead || c.Title != "Check the edges" {
 		t.Fatalf("fork conversation %+v", c)
 	}
-	if c := tally.convs[lead]; c.Role != agents.Lead || c.Work != lead {
+	if c := tally.convs[lead]; c.Role != usage.Lead || c.Work != lead {
 		t.Fatalf("lead conversation %+v", c)
 	}
 	if w := tally.works[lead]; w.Title != "Thing builder" || w.Project != "demo" {
@@ -219,7 +219,7 @@ func TestRoundPostsWholeMinutesOnceAcrossCopiesAndForks(t *testing.T) {
 	if tally.posts != posts+1 || len(tally.buckets) != before+1 || len(tally.turns) != 1 {
 		t.Fatalf("posts %d->%d, buckets %d->%d", posts, tally.posts, before, len(tally.buckets))
 	}
-	if got := tally.buckets[lead+" claude-opus-5-5 2026-11-04T09:07:00Z"].Tokens; got != (agents.Tokens{Requests: 1, Input: 2, CacheRead: 3, Output: 4}) {
+	if got := tally.buckets[lead+" claude-opus-5-5 2026-11-04T09:07:00Z"].Tokens; got != (usage.Tokens{Requests: 1, Input: 2, CacheRead: 3, Output: 4}) {
 		t.Fatalf("finished line: %+v", got)
 	}
 
@@ -236,7 +236,7 @@ func TestRoundKeepsChangesWhenTallyIsDown(t *testing.T) {
 	dir := t.TempDir()
 	projects := filepath.Join(dir, "projects")
 	copyTree(t, filepath.Join("testdata", "projects"), projects)
-	tally := &fakeTally{works: map[string]agents.Work{}, convs: map[string]agents.Conversation{}, buckets: map[string]agents.Bucket{}, refuse: true}
+	tally := &fakeTally{works: map[string]usage.Work{}, convs: map[string]usage.Conversation{}, buckets: map[string]usage.Bucket{}, refuse: true}
 	srv := httptest.NewServer(tally)
 	defer srv.Close()
 	cfg := Config{URL: srv.URL, Token: "secret", Claude: projects, T3: filepath.Join(dir, "none.sqlite"), State: filepath.Join(dir, "ship.json"), Every: time.Minute}
@@ -278,7 +278,7 @@ func TestResolvePlacesT3SessionsInTheirRootWork(t *testing.T) {
 		"claude:s-root/a4":   {Session: "s-root", Agent: "a4", Info: Info{Title: "Fork"}},
 	}
 	works, convs := Resolve(known, t3, nil)
-	byID := map[string]agents.Conversation{}
+	byID := map[string]usage.Conversation{}
 	for _, c := range convs {
 		byID[c.ID] = c
 	}
@@ -289,16 +289,16 @@ func TestResolvePlacesT3SessionsInTheirRootWork(t *testing.T) {
 			t.Errorf("%s: %+v, want work %s role %s parent %q title %q", id, c, work, role, parent, title)
 		}
 	}
-	check("claude:s-root", "t3:thread-root", agents.Lead, "", "Polish the board")
-	check("claude:s-child", "t3:thread-root", agents.Child, "", "Check colors")
-	check("claude:s-child/a1", "t3:thread-root", agents.Child, "claude:s-child", "Look")
-	check("claude:s-root/a4", "t3:thread-root", agents.Child, "claude:s-root", "Fork")
-	check("claude:s-bare", "claude:s-bare", agents.Lead, "", "Bare")
-	check("claude:s-bare/a2", "claude:s-bare", agents.Child, "claude:s-bare/a1", "Untitled")
-	check("claude:s-orphan/a3", "claude:s-orphan", agents.Child, "claude:s-orphan", "Untitled")
+	check("claude:s-root", "t3:thread-root", usage.Lead, "", "Polish the board")
+	check("claude:s-child", "t3:thread-root", usage.Child, "", "Check colors")
+	check("claude:s-child/a1", "t3:thread-root", usage.Child, "claude:s-child", "Look")
+	check("claude:s-root/a4", "t3:thread-root", usage.Child, "claude:s-root", "Fork")
+	check("claude:s-bare", "claude:s-bare", usage.Lead, "", "Bare")
+	check("claude:s-bare/a2", "claude:s-bare", usage.Child, "claude:s-bare/a1", "Untitled")
+	check("claude:s-orphan/a3", "claude:s-orphan", usage.Child, "claude:s-orphan", "Untitled")
 
 	sort.Slice(works, func(a, b int) bool { return works[a].ID < works[b].ID })
-	want := []agents.Work{
+	want := []usage.Work{
 		{ID: "claude:s-bare", Title: "Bare", Project: "elsewhere"},
 		{ID: "claude:s-orphan", Title: "Untitled"},
 		{ID: "claude:s-untitled", Title: "Untitled"},

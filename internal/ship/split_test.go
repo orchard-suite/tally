@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/orchard-suite/tally/internal/agents"
+	"github.com/orchard-suite/tally/usage"
 )
 
 const mixed = "22222222-2222-4222-8222-222222222222"
@@ -68,7 +68,7 @@ func TestRouteAndExceptSplitAMachineWithNoGapOrOverlap(t *testing.T) {
 	gateway := map[string]string{"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://gateway.example.com/"}
 	run := func(name, route string, except bool) *fakeTally {
 		t.Helper()
-		f := &fakeTally{works: map[string]agents.Work{}, convs: map[string]agents.Conversation{}, buckets: map[string]agents.Bucket{}}
+		f := &fakeTally{works: map[string]usage.Work{}, convs: map[string]usage.Conversation{}, buckets: map[string]usage.Bucket{}}
 		srv := httptest.NewServer(f)
 		defer srv.Close()
 		cfg := Config{URL: srv.URL, Token: "secret", Claude: projects, Plugins: plugins, T3: filepath.Join(dir, "none.sqlite"), Ion: ion,
@@ -113,7 +113,7 @@ func TestRouteAndExceptSplitAMachineWithNoGapOrOverlap(t *testing.T) {
 		if strings.HasPrefix(u.Conversation, "x-") {
 			t.Errorf("the own shipper posts no bare use of the gateway's work: %+v", u)
 		}
-		if u.Conversation == "claude:"+mixed && u.Kind == agents.UseSkill {
+		if u.Conversation == "claude:"+mixed && u.Kind == usage.UseSkill {
 			ownSkill += u.Count
 		}
 	}
@@ -121,7 +121,7 @@ func TestRouteAndExceptSplitAMachineWithNoGapOrOverlap(t *testing.T) {
 		t.Errorf("the own shipper posts its half's skill use: %d", ownSkill)
 	}
 	for _, u := range work.uses {
-		if u.Conversation == agents.Bare("claude:"+mixed) {
+		if u.Conversation == usage.Bare("claude:"+mixed) {
 			bare++
 		}
 	}

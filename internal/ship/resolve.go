@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/orchard-suite/tally/internal/agents"
+	"github.com/orchard-suite/tally/usage"
 )
 
 // Known is everything the shipper keeps about one conversation for good,
@@ -53,7 +53,7 @@ type IonLinks struct {
 // parent's work; a Claude Code session an Ion conversation ran itself, and
 // an Ion conversation continued from a checkpoint, share their parent's
 // place. Anything else is a work of its own.
-func Resolve(known map[string]Known, t3 T3, bindings map[string]string) ([]agents.Work, []agents.Conversation) {
+func Resolve(known map[string]Known, t3 T3, bindings map[string]string) ([]usage.Work, []usage.Conversation) {
 	r := &resolver{known: known, t3: t3, ionThread: map[string]string{}, dispatchedBy: map[string]string{},
 		dispatchTitle: map[string]string{}, nativeOf: map[string]string{}, memo: map[string]place{}, visiting: map[string]bool{}}
 	for id, k := range known {
@@ -91,8 +91,8 @@ func Resolve(known map[string]Known, t3 T3, bindings map[string]string) ([]agent
 		}
 	}
 
-	works := map[string]agents.Work{}
-	convs := make([]agents.Conversation, 0, len(known))
+	works := map[string]usage.Work{}
+	convs := make([]usage.Conversation, 0, len(known))
 	for id, k := range known {
 		p := r.place(id)
 		works[p.work.ID] = p.work
@@ -100,9 +100,9 @@ func Resolve(known map[string]Known, t3 T3, bindings map[string]string) ([]agent
 		if k.Source == SourceIon {
 			agent = "ion"
 		}
-		convs = append(convs, agents.Conversation{ID: id, Work: p.work.ID, Parent: p.parent, Agent: agent, Role: p.role, Title: r.title(id, k)})
+		convs = append(convs, usage.Conversation{ID: id, Work: p.work.ID, Parent: p.parent, Agent: agent, Role: p.role, Title: r.title(id, k)})
 	}
-	out := make([]agents.Work, 0, len(works))
+	out := make([]usage.Work, 0, len(works))
 	for _, w := range works {
 		out = append(out, w)
 	}
@@ -110,7 +110,7 @@ func Resolve(known map[string]Known, t3 T3, bindings map[string]string) ([]agent
 }
 
 type place struct {
-	work   agents.Work
+	work   usage.Work
 	role   string
 	parent string
 }
@@ -151,7 +151,7 @@ func (r *resolver) resolve(id string, k Known) place {
 		if k.ParentAgent != "" {
 			parent += "/" + k.ParentAgent
 		}
-		return place{work: r.place("claude:" + k.Session).work, role: agents.Child, parent: parent}
+		return place{work: r.place("claude:" + k.Session).work, role: usage.Child, parent: parent}
 	}
 	if k.Source == SourceClaude {
 		if thread, ok := r.t3.BySession[k.Session]; ok {
@@ -165,7 +165,7 @@ func (r *resolver) resolve(id string, k Known) place {
 		return r.thread(thread)
 	}
 	if parent := r.dispatchedBy[id]; parent != "" {
-		return place{work: r.place(parent).work, role: agents.Child, parent: parent}
+		return place{work: r.place(parent).work, role: usage.Child, parent: parent}
 	}
 	if k.Source == SourceIon && k.Ion != nil && k.Ion.Parent != "" {
 		return r.place("ion:" + k.Ion.Parent)
@@ -176,16 +176,16 @@ func (r *resolver) resolve(id string, k Known) place {
 func (r *resolver) thread(thread string) place {
 	root := r.t3.Root(thread)
 	th := r.t3.Threads[root]
-	p := place{work: agents.Work{ID: "t3:" + root, Title: titleOf(th.Title), Project: clip(th.Project)}, role: agents.Lead}
+	p := place{work: usage.Work{ID: "t3:" + root, Title: titleOf(th.Title), Project: clip(th.Project)}, role: usage.Lead}
 	if root != thread {
-		p.role = agents.Child
+		p.role = usage.Child
 	}
 	return p
 }
 
 // own is a conversation as a work of its own.
 func (r *resolver) own(id string, k Known) place {
-	return place{work: agents.Work{ID: id, Title: titleOf(k.Title), Project: project(k.CWD)}, role: agents.Lead}
+	return place{work: usage.Work{ID: id, Title: titleOf(k.Title), Project: project(k.CWD)}, role: usage.Lead}
 }
 
 // title is what a conversation is called: its T3 thread's title, the name

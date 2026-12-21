@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/orchard-suite/tally/internal/agents"
+	"github.com/orchard-suite/tally/usage"
 )
 
 // Config is the shipper's settings.
@@ -54,6 +54,9 @@ type Config struct {
 	// ClaudeSettings are Claude Code's settings files, read each round for
 	// where it sends its requests (ClaudeSettings in route.go).
 	ClaudeSettings []string
+	// ReadOnly reads the archive but keeps no new copies in it: a reader
+	// whose member keeps the history needs none of its own.
+	ReadOnly bool
 	// ClaudeEnv is the shipper's own environment's ClaudeEnv, for a
 	// machine that says where Claude Code sends its requests outside
 	// Claude Code's settings, such as in the launcher of a gateway's agent.
@@ -137,6 +140,9 @@ type Shipper struct {
 	cfg    Config
 	log    *slog.Logger
 	client *http.Client
+	// deliver hands tally one part of a round's batch: a post, or a spool
+	// a device's reader keeps until tally takes it.
+	deliver func(ctx context.Context, b usage.Batch) error
 
 	files map[string]fileState
 	known map[string]Known
@@ -158,10 +164,17 @@ type fileState struct {
 func New(cfg Config, log *slog.Logger) (*Shipper, error) {
 	s := &Shipper{cfg: cfg, log: log, client: &http.Client{Timeout: time.Minute},
 		files: map[string]fileState{}, known: map[string]Known{}, sent: map[string]string{}, convs: map[string]*Conv{}, owner: map[uint64]string{}}
+	s.deliver = s.send
 	if err := s.load(); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+// DeliverTo hands each part of a round's batch to deliver in place of
+// posting it. A round saves its place only once every part is delivered.
+func (s *Shipper) DeliverTo(deliver func(ctx context.Context, b usage.Batch) error) {
+	s.deliver = deliver
 }
 
 // Run ships a round now and every cfg.Every until ctx ends.
@@ -198,8 +211,8 @@ func (s *Shipper) Round(ctx context.Context) error {
 		s.log.Warn("ion titles not read", "error", err)
 	}
 	s.titleIon(titles)
-	var works []agents.Work
-	var convs []agents.Conversation
+	var works []usage.Work
+	var convs []usage.Conversation
 	t3, err := ReadT3(ctx, s.cfg.T3)
 	if err != nil {
 		// Without the thread tree every T3 session would look like a work
@@ -265,7 +278,7 @@ func (s *Shipper) Round(ctx context.Context) error {
 		return err
 	}
 	kept := 0
-	if s.cfg.Archive != "" {
+	if s.cfg.Archive != "" && !s.cfg.ReadOnly {
 		if paths, err := transcripts(s.cfg.Claude); err == nil {
 			if kept, err = s.archive().Keep(paths, time.Now(), ArchiveBudget); err != nil {
 				s.log.Warn("transcripts not archived", "error", err)
@@ -612,13 +625,13 @@ func ReadBindings(path string) (map[string]string, error) {
 // is what to remember as sent once the post succeeds. Off the route, a
 // bucket stays here, and so do a conversation with no reply on the route
 // and a work with no such conversation; held counts the buckets kept back.
-func (s *Shipper) changes(works []agents.Work, convs []agents.Conversation, route Route) (b agents.Batch, marks map[string]string, held int) {
+func (s *Shipper) changes(works []usage.Work, convs []usage.Conversation, route Route) (b usage.Batch, marks map[string]string, held int) {
 	marks = map[string]string{}
 	for id, c := range s.convs {
 		// A minute's replies of one model can be on a subscription and off
 		// it; tally takes the minute whole, so it gets the sum of the
 		// halves this shipper may post.
-		buckets := map[BucketKey]agents.Tokens{}
+		buckets := map[BucketKey]usage.Tokens{}
 		for k := range c.Dirty {
 			if !route.Allows(k.Model, k.Sub) {
 				held++
@@ -628,7 +641,7 @@ func (s *Shipper) changes(works []agents.Work, convs []agents.Conversation, rout
 			if _, done := buckets[whole]; done {
 				continue
 			}
-			var t agents.Tokens
+			var t usage.Tokens
 			for _, sub := range []bool{false, true} {
 				if route.Allows(k.Model, sub) {
 					t.Add(c.Buckets[BucketKey{Model: k.Model, Sub: sub, Minute: k.Minute}])
@@ -637,7 +650,7 @@ func (s *Shipper) changes(works []agents.Work, convs []agents.Conversation, rout
 			buckets[whole] = t
 		}
 		for k, t := range buckets {
-			b.Buckets = append(b.Buckets, agents.Bucket{Conversation: id, Model: k.Model, Minute: time.Unix(k.Minute, 0).UTC(), Tokens: t})
+			b.Buckets = append(b.Buckets, usage.Bucket{Conversation: id, Model: k.Model, Minute: time.Unix(k.Minute, 0).UTC(), Tokens: t})
 			if kn, ok := s.known[id]; ok && !kn.Routed {
 				kn.Routed = true
 				s.known[id] = kn
@@ -653,7 +666,7 @@ func (s *Shipper) changes(works []agents.Work, convs []agents.Conversation, rout
 			key UseKey
 			on  bool
 		}
-		uses := map[useHalf]agents.Use{}
+		uses := map[useHalf]usage.Use{}
 		for k := range c.DirtyUses {
 			model := k.Model
 			if model == "" {
@@ -667,7 +680,7 @@ func (s *Shipper) changes(works []agents.Work, convs []agents.Conversation, rout
 			if _, done := uses[half]; done {
 				continue
 			}
-			u := agents.Use{Conversation: id, Model: model, Minute: time.Unix(k.Minute, 0).UTC(), Kind: k.Kind, Name: k.Name}
+			u := usage.Use{Conversation: id, Model: model, Minute: time.Unix(k.Minute, 0).UTC(), Kind: k.Kind, Name: k.Name}
 			for _, sub := range []bool{false, true} {
 				if route.Allows(model, sub) == on {
 					u.Count += c.Uses[UseKey{Model: k.Model, Sub: sub, Kind: k.Kind, Name: k.Name, Minute: k.Minute}]
@@ -677,7 +690,7 @@ func (s *Shipper) changes(works []agents.Work, convs []agents.Conversation, rout
 				if u.Plugin() == "" || route.Except {
 					continue
 				}
-				u.Conversation = agents.Bare(id)
+				u.Conversation = usage.Bare(id)
 			}
 			uses[half] = u
 		}
@@ -685,7 +698,7 @@ func (s *Shipper) changes(works []agents.Work, convs []agents.Conversation, rout
 			b.Uses = append(b.Uses, u)
 		}
 		// A skill's tokens go where their replies go, and only there.
-		skills := map[SkillKey]agents.Tokens{}
+		skills := map[SkillKey]usage.Tokens{}
 		for k := range c.DirtySkills {
 			if !route.Allows(k.Model, k.Sub) {
 				continue
@@ -694,7 +707,7 @@ func (s *Shipper) changes(works []agents.Work, convs []agents.Conversation, rout
 			if _, done := skills[whole]; done {
 				continue
 			}
-			var t agents.Tokens
+			var t usage.Tokens
 			for _, sub := range []bool{false, true} {
 				if route.Allows(k.Model, sub) {
 					t.Add(c.Skills[SkillKey{Model: k.Model, Sub: sub, Skill: k.Skill, Minute: k.Minute}])
@@ -703,19 +716,19 @@ func (s *Shipper) changes(works []agents.Work, convs []agents.Conversation, rout
 			skills[whole] = t
 		}
 		for k, t := range skills {
-			b.SkillTokens = append(b.SkillTokens, agents.SkillTokens{Conversation: id, Model: k.Model, Minute: time.Unix(k.Minute, 0).UTC(), Skill: k.Skill, Tokens: t})
+			b.SkillTokens = append(b.SkillTokens, usage.SkillTokens{Conversation: id, Model: k.Model, Minute: time.Unix(k.Minute, 0).UTC(), Skill: k.Skill, Tokens: t})
 		}
 		// A turn goes where its conversation's replies go, and says only
 		// that work started.
 		if route.Host == "" || s.known[id].Routed {
 			for m := range c.DirtyTurns {
 				t := c.Turns[m]
-				b.Turns = append(b.Turns, agents.Turn{Conversation: id, Minute: time.Unix(m, 0).UTC(), Prompts: t.Prompts, Notices: t.Notices})
+				b.Turns = append(b.Turns, usage.Turn{Conversation: id, Minute: time.Unix(m, 0).UTC(), Prompts: t.Prompts, Notices: t.Notices})
 			}
 			// A session's setup goes the same way, once, when its first
 			// request has gone out. A subagent's is its session's.
 			if x := c.Setup; x != nil && x.Done && !x.Sent && x.Minute != 0 && len(x.Parts) > 0 && !strings.Contains(id, "/") && strings.HasPrefix(id, "claude:") {
-				b.Setups = append(b.Setups, agents.Setup{Conversation: id, Minute: time.Unix(x.Minute, 0).UTC(), Digest: x.Digest(), Parts: x.Parts})
+				b.Setups = append(b.Setups, usage.Setup{Conversation: id, Minute: time.Unix(x.Minute, 0).UTC(), Digest: x.Digest(), Parts: x.Parts})
 			}
 		}
 	}
@@ -751,54 +764,54 @@ func digest(v any) string {
 
 // post sends b in parts tally takes: works and conversations first, so a
 // bucket's conversation is known by the time it lands.
-func (s *Shipper) post(ctx context.Context, b agents.Batch) error {
-	var parts []agents.Batch
-	cur := agents.Batch{}
+func (s *Shipper) post(ctx context.Context, b usage.Batch) error {
+	var parts []usage.Batch
+	cur := usage.Batch{}
 	size := 0
 	flush := func() {
 		if size > 0 {
 			parts = append(parts, cur)
-			cur, size = agents.Batch{}, 0
+			cur, size = usage.Batch{}, 0
 		}
 	}
 	for _, w := range b.Works {
 		cur.Works = append(cur.Works, w)
-		if size++; size == agents.MaxRecords {
+		if size++; size == usage.MaxRecords {
 			flush()
 		}
 	}
 	for _, c := range b.Conversations {
 		cur.Conversations = append(cur.Conversations, c)
-		if size++; size == agents.MaxRecords {
+		if size++; size == usage.MaxRecords {
 			flush()
 		}
 	}
 	for _, k := range b.Buckets {
 		cur.Buckets = append(cur.Buckets, k)
-		if size++; size == agents.MaxRecords {
+		if size++; size == usage.MaxRecords {
 			flush()
 		}
 	}
 	for _, u := range b.Uses {
 		cur.Uses = append(cur.Uses, u)
-		if size++; size == agents.MaxRecords {
+		if size++; size == usage.MaxRecords {
 			flush()
 		}
 	}
 	for _, k := range b.SkillTokens {
 		cur.SkillTokens = append(cur.SkillTokens, k)
-		if size++; size == agents.MaxRecords {
+		if size++; size == usage.MaxRecords {
 			flush()
 		}
 	}
 	for _, t := range b.Turns {
 		cur.Turns = append(cur.Turns, t)
-		if size++; size == agents.MaxRecords {
+		if size++; size == usage.MaxRecords {
 			flush()
 		}
 	}
 	for _, x := range b.Setups {
-		if size+1+len(x.Parts) > agents.MaxRecords {
+		if size+1+len(x.Parts) > usage.MaxRecords {
 			flush()
 		}
 		cur.Setups = append(cur.Setups, x)
@@ -807,19 +820,19 @@ func (s *Shipper) post(ctx context.Context, b agents.Batch) error {
 	flush()
 	if b.Installed != nil {
 		if len(parts) == 0 {
-			parts = append(parts, agents.Batch{})
+			parts = append(parts, usage.Batch{})
 		}
 		parts[len(parts)-1].Installed = b.Installed
 	}
 	for _, p := range parts {
-		if err := s.send(ctx, p); err != nil {
+		if err := s.deliver(ctx, p); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *Shipper) send(ctx context.Context, b agents.Batch) error {
+func (s *Shipper) send(ctx context.Context, b usage.Batch) error {
 	body, err := json.Marshal(b)
 	if err != nil {
 		return err
@@ -918,7 +931,7 @@ type savedUse struct {
 
 type savedSkill struct {
 	SkillKey
-	agents.Tokens
+	usage.Tokens
 }
 
 type savedTurn struct {
@@ -931,7 +944,7 @@ type savedBucket struct {
 	Model  string `json:"model"`
 	Sub    bool   `json:"sub,omitempty"`
 	Minute int64  `json:"minute"`
-	agents.Tokens
+	usage.Tokens
 }
 
 func (s *Shipper) save() error {

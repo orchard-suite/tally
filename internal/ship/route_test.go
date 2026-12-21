@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/orchard-suite/tally/internal/agents"
+	"github.com/orchard-suite/tally/usage"
 )
 
 func TestIonProvidersReadsBaseURLsOnly(t *testing.T) {
@@ -103,7 +103,7 @@ func TestRoundOnARoutePostsOnlyGatewayWork(t *testing.T) {
 	copyTree(t, filepath.Join("testdata", "ion"), ion)
 	projects := filepath.Join(dir, "projects")
 	copyTree(t, filepath.Join("testdata", "projects"), projects)
-	tally := &fakeTally{works: map[string]agents.Work{}, convs: map[string]agents.Conversation{}, buckets: map[string]agents.Bucket{}}
+	tally := &fakeTally{works: map[string]usage.Work{}, convs: map[string]usage.Conversation{}, buckets: map[string]usage.Bucket{}}
 	srv := httptest.NewServer(tally)
 	defer srv.Close()
 	cfg := Config{URL: srv.URL, Token: "secret", Claude: projects, T3: filepath.Join(dir, "none.sqlite"), Ion: ion, State: filepath.Join(dir, "ship.json"), Every: time.Minute, Route: "gateway.example.com"}

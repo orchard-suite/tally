@@ -1,4 +1,4 @@
-package ship
+package client
 
 import (
 	"context"

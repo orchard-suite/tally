@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/orchard-suite/tally/internal/agents"
+	"github.com/orchard-suite/tally/usage"
 )
 
 const sessionStart = `{"type":"attachment","timestamp":"2026-11-04T09:00:10Z","attachment":{"type":"hook_success","hookEvent":"SessionStart","command":"bin/today","content":"Today is a day."}}
@@ -36,7 +36,7 @@ func TestASessionsSetupIsWhatItLoadedBeforeItsFirstRequest(t *testing.T) {
 	if x == nil || !x.Done || x.Minute != minute("2026-11-04T09:01:00Z").Unix() {
 		t.Fatalf("setup %+v", x)
 	}
-	got := map[string]agents.SetupPart{}
+	got := map[string]usage.SetupPart{}
 	for _, p := range x.Parts {
 		got[p.Kind+" "+p.Name] = p
 	}
@@ -64,7 +64,7 @@ func TestASessionsSetupIsWhatItLoadedBeforeItsFirstRequest(t *testing.T) {
 	if c.Turns[minute("2026-11-04T09:00:00Z").Unix()].Prompts != 1 {
 		t.Errorf("a prompt among the setup is still a turn: %v", c.Turns)
 	}
-	again := &Setup{Parts: append([]agents.SetupPart(nil), x.Parts...)}
+	again := &Setup{Parts: append([]usage.SetupPart(nil), x.Parts...)}
 	again.Parts[0], again.Parts[1] = again.Parts[1], again.Parts[0]
 	if again.Digest() != x.Digest() {
 		t.Error("the setup's digest does not hang on the parts' order")
@@ -90,10 +90,10 @@ func TestASessionsSetupEndsAtItsFirstAnswerWithoutAShape(t *testing.T) {
 	if x == nil || !x.Done || x.Minute != minute("2026-11-04T09:00:00Z").Unix() || len(x.Parts) != 2 {
 		t.Fatalf("setup %+v", x)
 	}
-	if p := x.Parts[0]; p.Kind != agents.PartInstructions || p.Tokens != tokens("Be brief.") {
+	if p := x.Parts[0]; p.Kind != usage.PartInstructions || p.Tokens != tokens("Be brief.") {
 		t.Errorf("instructions %+v, loaded once", p)
 	}
-	if p := x.Parts[1]; p.Kind != agents.PartHarness || p.Digest != sum("2.1.330") {
+	if p := x.Parts[1]; p.Kind != usage.PartHarness || p.Digest != sum("2.1.330") {
 		t.Errorf("harness %+v, from the answer's version", p)
 	}
 	if c.Buckets == nil || len(c.Buckets) != 1 {
@@ -113,7 +113,7 @@ func TestRoundPostsAMainSessionsSetupOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tally := &fakeTally{works: map[string]agents.Work{}, convs: map[string]agents.Conversation{}, buckets: map[string]agents.Bucket{}}
+	tally := &fakeTally{works: map[string]usage.Work{}, convs: map[string]usage.Conversation{}, buckets: map[string]usage.Bucket{}}
 	srv := httptest.NewServer(tally)
 	defer srv.Close()
 	cfg := Config{URL: srv.URL, Token: "secret", Claude: projects, T3: filepath.Join(dir, "none.sqlite"), State: filepath.Join(dir, "ship.json"), Every: time.Minute}

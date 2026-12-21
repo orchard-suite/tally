@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/orchard-suite/tally/internal/agents"
+	"github.com/orchard-suite/tally/usage"
 )
 
 const (
@@ -72,7 +72,7 @@ func readIonFixture(t *testing.T, id string) (*Conv, IonHeader, map[string]strin
 func TestReadIon(t *testing.T) {
 	c, h, dispatched := readIonFixture(t, ionRoot)
 	T := int64(1790000000000)
-	want := map[BucketKey]agents.Tokens{
+	want := map[BucketKey]usage.Tokens{
 		{Model: "claude-opus-5-5", Minute: ionMinute(T + 5000).Unix()}:                 {Requests: 1, Input: 10, CacheWrite5m: 2000, CacheRead: 5000, Output: 100},
 		{Model: "acme-gateway/claude-sonnet-5-5", Minute: ionMinute(T + 65000).Unix()}: {Requests: 1, Input: 3, Output: 30},
 	}
@@ -134,7 +134,7 @@ func TestResolveIon(t *testing.T) {
 	}
 	bindings := map[string]string{"acp-0123456789abcdef": ionCont, "unknown-key": ionLegacy}
 	works, convs := Resolve(known, t3, bindings)
-	byID := map[string]agents.Conversation{}
+	byID := map[string]usage.Conversation{}
 	for _, c := range convs {
 		byID[c.ID] = c
 	}
@@ -146,16 +146,16 @@ func TestResolveIon(t *testing.T) {
 		}
 	}
 	// T3 runs the continued conversation; the one it continues is the same thread.
-	check("ion:"+ionCont, "t3:t-ops", agents.Lead, "", "Ops review", "ion")
-	check("ion:"+ionRoot, "t3:t-ops", agents.Lead, "", "Ops review", "ion")
-	check("ion:"+ionChild, "t3:t-ops", agents.Child, "ion:"+ionRoot, "Security Officer", "ion")
-	check("claude:"+nativeClaud, "t3:t-ops", agents.Lead, "ion:"+ionRoot, "agent title", "claude")
-	check("claude:"+dispClaude, "t3:t-ops", agents.Child, "ion:"+ionRoot, "Poll check", "claude")
-	check("claude:"+dispClaude+"/a1", "t3:t-ops", agents.Child, "claude:"+dispClaude, "Untitled", "claude")
-	check("ion:"+ionFork, "ion:"+ionFork, agents.Lead, "", "Untitled", "ion")
-	check("ion:"+ionLegacy, "ion:"+ionLegacy, agents.Lead, "", "Untitled", "ion")
+	check("ion:"+ionCont, "t3:t-ops", usage.Lead, "", "Ops review", "ion")
+	check("ion:"+ionRoot, "t3:t-ops", usage.Lead, "", "Ops review", "ion")
+	check("ion:"+ionChild, "t3:t-ops", usage.Child, "ion:"+ionRoot, "Security Officer", "ion")
+	check("claude:"+nativeClaud, "t3:t-ops", usage.Lead, "ion:"+ionRoot, "agent title", "claude")
+	check("claude:"+dispClaude, "t3:t-ops", usage.Child, "ion:"+ionRoot, "Poll check", "claude")
+	check("claude:"+dispClaude+"/a1", "t3:t-ops", usage.Child, "claude:"+dispClaude, "Untitled", "claude")
+	check("ion:"+ionFork, "ion:"+ionFork, usage.Lead, "", "Untitled", "ion")
+	check("ion:"+ionLegacy, "ion:"+ionLegacy, usage.Lead, "", "Untitled", "ion")
 
-	got := map[string]agents.Work{}
+	got := map[string]usage.Work{}
 	for _, w := range works {
 		got[w.ID] = w
 	}
@@ -171,7 +171,7 @@ func TestRoundShipsIonOnceAcrossRewrites(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "projects"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	tally := &fakeTally{works: map[string]agents.Work{}, convs: map[string]agents.Conversation{}, buckets: map[string]agents.Bucket{}}
+	tally := &fakeTally{works: map[string]usage.Work{}, convs: map[string]usage.Conversation{}, buckets: map[string]usage.Bucket{}}
 	srv := httptest.NewServer(tally)
 	defer srv.Close()
 	cfg := Config{URL: srv.URL, Token: "secret", Claude: filepath.Join(dir, "projects"), T3: filepath.Join(dir, "none.sqlite"), Ion: ion, State: filepath.Join(dir, "ship.json"), Every: time.Minute}
@@ -229,7 +229,7 @@ func TestRoundShipsIonOnceAcrossRewrites(t *testing.T) {
 	if tally.buckets[root+" claude-opus-5-5 "+ionMinute(T+5000).Format(time.RFC3339)] != before {
 		t.Fatal("reading the whole file again counts nothing twice")
 	}
-	if c := tally.convs[root]; c.Agent != "ion" || c.Role != agents.Lead {
+	if c := tally.convs[root]; c.Agent != "ion" || c.Role != usage.Lead {
 		t.Fatalf("root conversation %+v", c)
 	}
 	// Titles come from Ion's tabs; a continued conversation's title is
