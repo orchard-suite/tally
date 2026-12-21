@@ -377,7 +377,7 @@ machine and its person.
   twice is stored once.
 - **A minute while behind.** A device with parts waiting is asked again in
   a minute; a caught-up one every `TENDER_EVERY_MINUTES`.
-- **The machine's name.** A device is kept under the host name it reports
+- **The machine's name.** A device is kept under the host name it reports, in lower case,
   the first time, unless another device holds it, so a machine that posted
   with a token keeps its history. Its person is its certificate's.
 - **The reader's settings** in Tender's `tender.yaml`: `route` or `except`
