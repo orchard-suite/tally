@@ -62,12 +62,12 @@ func TestADeviceKeepsItsHostsHistoryAndTheAnswerNamesThePartTaken(t *testing.T) 
 	minute := time.Date(2026, 12, 1, 15, 4, 0, 0, time.UTC)
 	batch := usage.Batch{Buckets: []usage.Bucket{{Conversation: "claude:one", Model: "claude-opus-5-5", Minute: minute, Tokens: usage.Tokens{Requests: 1, Output: 10}}}}
 
-	// A machine that posted with a token as demo-mac keeps that name.
+	// A machine that posted with a token as demo-mac keeps that name, though it says its host in capitals, as Windows does.
 	if err := store.Apply(context.Background(), "demo-mac", batch, minute); err != nil {
 		t.Fatal(err)
 	}
 	laptop := ca.Issue(t, devicetest.Leaf{CN: "device-aaaaaaaaaaaa", Email: "user@example.com"})
-	post(laptop, reader.Report{Host: "demo-mac", Part: "p1", Behind: 2, Batch: batch})
+	post(laptop, reader.Report{Host: "DEMO-MAC", Part: "p1", Behind: 2, Batch: batch})
 	status, b := call(laptop, http.MethodGet, nil)
 	var ans answer
 	if err := json.Unmarshal(b, &ans); status != http.StatusOK || err != nil {

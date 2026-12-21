@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -53,6 +54,9 @@ func (s *Store) Device(ctx context.Context, id string) (Device, bool, error) {
 func (s *Store) Enlist(ctx context.Context, id, host, person string, now time.Time) (Device, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A host name is the same in any case; Windows says it in capitals, and a
+	// machine's history from its token shipper is kept in lower case.
+	host = strings.ToLower(host)
 	name := host
 	var other string
 	err := s.db.QueryRowContext(ctx, `SELECT device FROM devices WHERE machine = ?`, name).Scan(&other)
