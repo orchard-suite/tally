@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.25.3](https://github.com/orchard-suite/tally/compare/v1.25.2...v1.25.3) (2026-12-22)
+
+### Bug Fixes
+
+* **tally:** a fork counts only its own lines ([9fc39af](https://github.com/orchard-suite/tally/commit/9fc39afbb25fd21a26c0fa97b14a8575d44af287))
+
 ## [1.25.2](https://github.com/orchard-suite/tally/compare/v1.25.1...v1.25.2) (2026-12-21)
 
 ### Bug Fixes
