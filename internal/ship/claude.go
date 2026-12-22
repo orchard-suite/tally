@@ -139,6 +139,9 @@ type Claim func(key uint64) bool
 
 type entry struct {
 	Type string `json:"type"`
+	// ForkedFrom marks a line a forked conversation copied from its
+	// parent when it began. The parent's transcript counts it.
+	ForkedFrom json.RawMessage `json:"forkedFrom"`
 	// IsMeta marks a line Claude Code wrote into the person's side, such
 	// as a caveat; IsCompactSummary the summary a compaction starts from.
 	// Neither is a turn.
@@ -246,6 +249,9 @@ func readLine(line []byte, c *Conv, info *Info, claim Claim) {
 	}
 	if e.CWD != "" && info.CWD == "" {
 		info.CWD = e.CWD
+	}
+	if len(e.ForkedFrom) > 0 && (e.Type == "assistant" || e.Type == "user") {
+		return
 	}
 	switch e.Type {
 	case "api-request":
