@@ -11,7 +11,8 @@ info:
     they are in X-Forwarded-Email and their roles in X-Forwarded-Groups;
     only the front door may reach it. The API port takes each machine's
     shipper posts (POST /v1/usage) and answers what one of its agent runs
-    cost (GET /v1/runs/{run}), let in by the machine's bearer token alone.
+    cost (GET /v1/runs/{run}), let in by the machine's bearer token, or by a
+    run token that prices any machine's run.
     It also serves the series a dashboard draws (GET /v1/views/{view}), let
     in by a view token that sees only the machines it names, and the cost
     ledger (GET /v1/cost/*, and its MCP tools at /mcp), let in by a cost
@@ -270,10 +271,12 @@ paths:
         finishes a run. It also says how long the run worked: each minute
         in which it used tokens, from `since` when given, so a command
         running or a person awaited is not counted. A machine prices only
-        its own runs. Answered on the API port. Only served when the agents
-        collector is on.
+        its own runs; a run reader, such as a Vantage hub timing the runs
+        that finish on it, prices any machine's. Answered on the API port.
+        Only served when the agents collector is on.
       security:
         - shipToken: []
+        - runToken: []
       parameters:
         - name: run
           in: path
@@ -294,7 +297,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/UnknownToken" }
         "404":
-          description: The machine posted no conversation of that run.
+          description: No machine the token may read posted a conversation of that run.
           content:
             text/plain:
               schema: { $ref: "#/components/schemas/Error" }
@@ -828,6 +831,10 @@ components:
       type: http
       scheme: bearer
       description: A gateway reader's token, such as a Vantage hub's, on the API port. Tally keeps only its SHA-256 (GATEWAY_TOKENS). It reads what each gateway key used and nothing else; a key names a person, so it is a detail reader.
+    runToken:
+      type: http
+      scheme: bearer
+      description: A run reader's token, such as a Vantage hub's, on the API port. Tally keeps only its SHA-256 (RUN_TOKENS). It prices any machine's run and reads nothing else.
     viewToken:
       type: http
       scheme: bearer

@@ -370,7 +370,8 @@ func TestARunIsPricedForItsMachineAndRolledUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	relay, _ := faro.NewRelay(faro.Config{Service: collect.Service, Version: "test"}, log)
-	s, err := New(Config{Role: "Viewer", DetailRole: "Detail", Agents: ag}, estate.Sources{}, inst, relay, log)
+	hub := sha256.Sum256([]byte("hub-token"))
+	s, err := New(Config{Role: "Viewer", DetailRole: "Detail", Agents: ag, RunTokens: map[string]string{hex.EncodeToString(hub[:]): "vantage"}}, estate.Sources{}, inst, relay, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,6 +408,12 @@ func TestARunIsPricedForItsMachineAndRolledUp(t *testing.T) {
 	}
 	if code, _ := price("other", run); code != http.StatusNotFound {
 		t.Fatalf("another machine prices only its own runs: %d", code)
+	}
+	if code, c := price("hub-token", run); code != http.StatusOK || c.Amount != 5 || c.Tokens != 5 || c.Conversations != 2 || c.BusySeconds != 120 {
+		t.Fatalf("a run reader prices any machine's run: %d %+v", code, c)
+	}
+	if code, _ := price("hub-token", "3f0c9a52-0000-0000-0000-000000000000"); code != http.StatusNotFound {
+		t.Fatalf("a run no machine posted: %d", code)
 	}
 	if code, _ := price("", run); code != http.StatusUnauthorized {
 		t.Fatalf("no token: %d", code)

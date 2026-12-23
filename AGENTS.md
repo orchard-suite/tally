@@ -231,14 +231,16 @@ or judged. Tests that
   `GET /v1/cost/explain`, and `GET /v1/cost/months`
   and the MCP tools at `/mcp` to a cost token, `GET /v1/gateway/keys` to
   a gateway reader's token (`GATEWAY_TOKENS`, a detail reader),
+  `GET /v1/runs/{run}` to a run reader's token (`RUN_TOKENS`, such as a
+  Vantage hub's), which prices any machine's run,
   `GET /v1/machine/burn`, what a job takes of each Claude limit window,
   or one of the machine's runs (a person asks `GET /v1/burn` on the
   session port, and names no run),
   `GET /v1/machine/headroom`, what an app on a machine can draw on
   (`pool.Machine`: the rotation, the pools that apply to its models, and
   one number for how close it is to nothing), and `GET /v1/runs/{run}`,
-  what one of the machine's runs cost, which `tally ship cost` prints for
-  a Vantage bridge; all of them trust only a shipper's bearer token.
+  what one of the machine's runs cost, which `tally ship cost` prints;
+  all of them trust a shipper's bearer token.
   `GET /v1/views/{view}` trusts only a view token, and sees only the
   machines it names. What of agent work a person sees is
   `Report.Limit`: spend by user needs `DETAIL_ROLE`, the work and its

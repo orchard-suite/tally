@@ -230,3 +230,35 @@ func (s *Store) RunRows(ctx context.Context, machine, run string) ([]Row, error)
 	like := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(run)
 	return s.rows(ctx, `u.machine = ? AND (u.conversation LIKE ? ESCAPE '\' OR u.conversation LIKE ? ESCAPE '\')`, machine, "%:"+like, "%:"+like+"/%")
 }
+
+// RunRowsAny are every bucket any machine posted for run. It finds the
+// machines from their conversations first, so it reads only their rows.
+func (s *Store) RunRowsAny(ctx context.Context, run string) ([]Row, error) {
+	like := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(run)
+	r, err := s.db.QueryContext(ctx, `SELECT DISTINCT machine FROM conversations WHERE id LIKE ? ESCAPE '\' OR id LIKE ? ESCAPE '\'`, "%:"+like, "%:"+like+"/%")
+	if err != nil {
+		return nil, err
+	}
+	var machines []string
+	for r.Next() {
+		var m string
+		if err := r.Scan(&m); err != nil {
+			r.Close()
+			return nil, err
+		}
+		machines = append(machines, m)
+	}
+	r.Close()
+	if err := r.Err(); err != nil {
+		return nil, err
+	}
+	var out []Row
+	for _, m := range machines {
+		rows, err := s.RunRows(ctx, m, run)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rows...)
+	}
+	return out, nil
+}

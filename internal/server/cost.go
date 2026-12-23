@@ -58,6 +58,18 @@ func (s *Server) reader(tokens map[string]string, kind string, next http.Handler
 	}
 }
 
+// runPrice answers a run's price: of every machine to a run reader, else
+// of the machine the bearer token names.
+func (s *Server) runPrice(w http.ResponseWriter, r *http.Request) {
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	sum := sha256.Sum256([]byte(strings.TrimSpace(token)))
+	if reader := s.cfg.RunTokens[hex.EncodeToString(sum[:])]; token != "" && reader != "" {
+		s.cfg.Agents.RunPriceAny(reader)(w, r)
+		return
+	}
+	s.cfg.Agents.RunPrice(w, r)
+}
+
 func (s *Server) costMCP() http.Handler {
 	h := costmcp.Handler(s.cfg.Ledger, s.cfg.Explain, s.cfg.Version)
 	return s.costReader(h.ServeHTTP)

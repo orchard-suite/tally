@@ -315,6 +315,10 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	runTokens, err := server.ParseReaders("RUN_TOKENS", os.Getenv("RUN_TOKENS"))
+	if err != nil {
+		return err
+	}
 	var prom *promapi.Client
 	if base := os.Getenv("PROMETHEUS_URL"); base != "" {
 		if prom, err = azure.Prometheus(base); err != nil {
@@ -341,7 +345,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	} else if os.Getenv("DEVICE_CA_FILE") != "" {
 		return errors.New("DEVICE_CA_FILE: devices report agent work, which needs AGENTS_DB")
 	}
-	srv, err := server.New(server.Config{Role: os.Getenv("REQUIRED_ROLE"), Prometheus: prom, Version: version, Agents: ag, Devices: devices, DetailRole: os.Getenv("DETAIL_ROLE"), AdminRole: os.Getenv("ADMIN_ROLE"), Zone: zone, Ledger: ledgerAnswers, Explain: explainer, CostTokens: costTokens, GatewayTokens: gatewayTokens}, sources, inst, relay, log)
+	srv, err := server.New(server.Config{Role: os.Getenv("REQUIRED_ROLE"), Prometheus: prom, Version: version, Agents: ag, Devices: devices, DetailRole: os.Getenv("DETAIL_ROLE"), AdminRole: os.Getenv("ADMIN_ROLE"), Zone: zone, Ledger: ledgerAnswers, Explain: explainer, CostTokens: costTokens, GatewayTokens: gatewayTokens, RunTokens: runTokens}, sources, inst, relay, log)
 	if err != nil {
 		return err
 	}

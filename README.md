@@ -295,26 +295,28 @@ Vantage names it. It names no person, so everyone the board admits sees it,
 but an agent's host is a machine, so only `DETAIL_ROLE` sees an agent with
 its host. Spend by person stays in the day view's By user.
 
-A run's cost goes back to Vantage on the run's own record, where Vantage's
-program read and its spend detector add it up. When the bridge finishes a
-run that sent no cost, it runs the estate's cost command
-(`VANTAGE_RUN_COST`), which on a machine that ships is:
+A run's cost and its working time go back to Vantage on the run's own
+record, where Vantage's program read, its sizes, and its spend detector add
+them up. A Vantage hub asks for them itself when a run finishes there: it
+asks the API port `GET /v1/runs/{run}?since=<time>` with a run reader's
+token (`RUN_TOKENS`), which prices any machine's run, and gives as `since`
+when the run's work on the item began.
+
+`busy_seconds` is how long the run worked: each minute in which it or a
+subagent used tokens, counted once, from `since` when given. A test suite
+running or a person awaited uses no tokens, so it is not counted. The cost
+is always the whole run's.
+
+A machine may ask the same for one of its own runs, with its shipping
+token, and a person on it with:
 
 ```bash
 tally ship cost <run> [since]   # {"amount":1.25,"currency":"USD","tokens":4200,"seconds":900}
 ```
 
-`seconds` is how long the run worked: each minute in which it or a
-subagent used tokens, counted once, from `since` (the item's claim) when
-given. A test suite running or a person awaited uses no tokens, so it is
-not counted. The cost is always the whole run's.
-
-It asks the API port `GET /v1/runs/{run}` with the machine's shipping
-token, for a run the machine posted, reading `~/.config/tally/ship-url`
-(which `make install-ship` writes) and `ship-token` when `TALLY_URL` and
-`TALLY_TOKEN_FILE` are not set. What a run spends after it finishes, and
-the minute the shipper has not posted yet, stay out of the record; they
-count in tally.
+It reads `~/.config/tally/ship-url` (which `make install-ship` writes) and
+`ship-token` when `TALLY_URL` and `TALLY_TOKEN_FILE` are not set. The
+minute the shipper has not posted yet stays out of the answer.
 
 ### Efficiency
 
@@ -788,6 +790,7 @@ page's telemetry goes through `POST /api/telemetry` as the Faro app
 | `GATEWAY_WORKSPACE` | off | The Log Analytics workspace id an AI gateway's token metrics land in; the `gateway` collector reads it with the Azure identity (any role that may query it, such as Reader) |
 | `GATEWAY_PERSON`, `GATEWAY_PERSON_DOMAIN` | off | Whose a key is: a pattern whose first group is the person's account in the key, such as `^(?:dev\|rnd)--([^-]+)--`, and the domain of their email. A key it does not match is an app's |
 | `GATEWAY_TOKENS` | empty | `name=<sha256 hex of its token>,...`: who may read what each gateway key used, and each person's agent work, on the API port, such as a Vantage hub |
+| `RUN_TOKENS` | empty | `name=<sha256 hex of its token>,...`: who may price any machine's run, and how long it worked, on the API port, such as a Vantage hub timing the runs that finish on it |
 | `GATEWAY_MONTHS`, `GATEWAY_INTERVAL` | `6`, `1h` | How many whole months before this one the gateway is read over, and how often |
 | `ORRERY_CLUSTER` | off | The cluster name the catalog keys namespaces under (`<cluster>/<namespace>`, as Orrery's Kubernetes pusher writes them), such as `cluster-a`; the writer is off without it |
 | `CATALOG_INTERVAL` | `15m` | How often the namespace costs and the uses are written to the catalog |

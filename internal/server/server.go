@@ -92,6 +92,9 @@ type Config struct {
 	CostTokens map[string]string
 	// GatewayTokens are the gateway key readers' tokens, by sha256 hex.
 	GatewayTokens map[string]string
+	// RunTokens are the run readers' tokens, by sha256 hex: each prices any
+	// machine's run.
+	RunTokens map[string]string
 }
 
 // Server is the board.
@@ -208,7 +211,7 @@ func (s *Server) API() http.Handler {
 		mux.HandleFunc("DELETE /v1/usage", s.cfg.Agents.Withdraw)
 		mux.HandleFunc("GET /v1/machine/headroom", s.machineHeadroom)
 		mux.HandleFunc("GET /v1/machine/burn", s.burnMachine)
-		mux.HandleFunc("GET /v1/runs/{run}", s.cfg.Agents.RunPrice)
+		mux.HandleFunc("GET /v1/runs/{run}", s.runPrice)
 		mux.HandleFunc("GET /v1/views/{view}", s.cfg.Agents.View)
 	}
 	if s.cfg.Devices != nil {
