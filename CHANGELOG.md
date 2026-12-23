@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.26.0](https://github.com/orchard-suite/tally/compare/v1.25.3...v1.26.0) (2026-12-23)
+
+### Features
+
+* **tally:** let a run reader price any run ([0332fe1](https://github.com/orchard-suite/tally/commit/0332fe191b29b45180e9f51af3e485345d0cab23))
+
 ## [1.25.3](https://github.com/orchard-suite/tally/compare/v1.25.2...v1.25.3) (2026-12-22)
 
 ### Bug Fixes
