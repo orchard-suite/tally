@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.27.0](https://github.com/orchard-suite/tally/compare/v1.26.0...v1.27.0) (2026-12-28)
+
+### Features
+
+* **tally:** right-size by pool and steady pods ([2305657](https://github.com/orchard-suite/tally/commit/23056574866947afff4e17430a650707707c5998))
+
 ## [1.26.0](https://github.com/orchard-suite/tally/compare/v1.25.3...v1.26.0) (2026-12-23)
 
 ### Features
