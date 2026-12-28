@@ -767,6 +767,58 @@
     return p.join(" and ") || "nothing";
   }
 
+  // What fixing and shrinking do to a room: a cluster's or a pool's.
+  function fitting(c) {
+    var after = { cpu: c.requested.cpu + c.adds.cpu - c.frees.cpu, memory: c.requested.memory + c.adds.memory - c.frees.memory };
+    var fits = after.cpu <= c.allocatable.cpu && after.memory <= c.allocatable.memory;
+    return "Fixing what asks for too little adds " + capacity(c.adds) + ". Shrinking what asks for too much frees " + capacity(c.frees) + ". " +
+      (fits ? "Both together still fit." : "Both together run past the room by " + [after.cpu > c.allocatable.cpu ? fmt.cores(after.cpu - c.allocatable.cpu) : "", after.memory > c.allocatable.memory ? fmt.bytes(after.memory - c.allocatable.memory) : ""].filter(Boolean).join(" and ") + ".");
+  }
+
+  // Two bars a resource on one scale: what is asked now, and what would be
+  // asked after both changes; the rule is the room.
+  function roomBars(c) {
+    var room = el("div", "room");
+    [["cpu", "CPU", fmt.cores], ["memory", "Memory", fmt.bytes]].forEach(function (r) {
+      var k = r[0], all = c.allocatable[k] || 1;
+      var row = el("div", "room-row");
+      row.appendChild(el("span", "room-k", r[1]));
+      var keep = Math.max(0, c.requested[k] - c.frees[k]);
+      var after = keep + c.adds[k];
+      var scale = Math.max(all, c.requested[k], after);
+      var bars = el("div", "room-bars");
+      [["now", [["now", c.requested[k]]]], ["after", [["keep", keep], ["adds", c.adds[k]]]]].forEach(function (b) {
+        var bar = el("div", "room-bar " + b[0]);
+        var segs = el("div", "room-segs");
+        b[1].forEach(function (p) {
+          var seg = el("i", "rs-" + p[0]);
+          seg.style.width = Math.max(0, p[1] / scale * 100).toFixed(2) + "%";
+          segs.appendChild(seg);
+        });
+        bar.appendChild(segs);
+        var edge = el("span", "room-edge");
+        edge.style.left = (all / scale * 100).toFixed(2) + "%";
+        bar.appendChild(edge);
+        bars.appendChild(bar);
+      });
+      row.appendChild(bars);
+      var v = el("span", "room-v");
+      v.appendChild(el("span", null, of(c.requested[k], all, r[2]) + " now"));
+      v.appendChild(el("span", after > all ? "bad" : null, after > all ? r[2](after - all) + " past the room after" : of(after, all, r[2]) + " after"));
+      row.appendChild(v);
+      room.appendChild(row);
+    });
+    var lg = el("div", "legend");
+    [["now", "asked now"], ["keep", "asked after shrinking"], ["adds", "added by fixing"], ["edge", "the room"]].forEach(function (p) {
+      var sp = el("span");
+      sp.appendChild(el("i", "sw rs-" + p[0]));
+      sp.appendChild(document.createTextNode(p[1]));
+      lg.appendChild(sp);
+    });
+    room.appendChild(lg);
+    return room;
+  }
+
   function capacitySection(rs, money, opts) {
     opts = opts || {};
     var cl = rs.cluster;
@@ -774,60 +826,30 @@
     var own = workloads.filter(function (w) { return !w.managed; });
     var risks = own.filter(function (w) { return w.verdict === "risk"; }).length;
     var sentence = "";
+    var pools = cl && cl.pools && cl.pools.length > 1 ? cl.pools : null;
     if (cl) {
-      var after = { cpu: cl.requested.cpu + cl.adds.cpu - cl.frees.cpu, memory: cl.requested.memory + cl.adds.memory - cl.frees.memory };
-      var fits = after.cpu <= cl.allocatable.cpu && after.memory <= cl.allocatable.memory;
-      sentence = "The cluster asks for " + of(cl.requested.cpu, cl.allocatable.cpu, fmt.cores) + " and " + of(cl.requested.memory, cl.allocatable.memory, fmt.bytes) + ". " +
-        "Fixing what asks for too little adds " + capacity(cl.adds) + ". Shrinking what asks for too much frees " + capacity(cl.frees) + ". " +
-        (fits ? "Both together still fit." : "Both together run past the room by " + [after.cpu > cl.allocatable.cpu ? fmt.cores(after.cpu - cl.allocatable.cpu) : "", after.memory > cl.allocatable.memory ? fmt.bytes(after.memory - cl.allocatable.memory) : ""].filter(Boolean).join(" and ") + ".") + " What the platform sizes is left out.";
+      sentence = pools
+        ? "Its " + pools.length + " node pools ask for " + of(cl.requested.cpu, cl.allocatable.cpu, fmt.cores) + " and " + of(cl.requested.memory, cl.allocatable.memory, fmt.bytes) + ". A pod lands only in a pool whose taints it tolerates, so each pool's room is its own, and a change counts in the pools its pods run in."
+        : "The cluster asks for " + of(cl.requested.cpu, cl.allocatable.cpu, fmt.cores) + " and " + of(cl.requested.memory, cl.allocatable.memory, fmt.bytes) + ". " + fitting(cl);
+      sentence += " Every pod counts in what is asked; the changes leave out what the platform sizes.";
     }
     var s = section("capacity", "Capacity", null, null, sentence);
     var amt = s.querySelector(".sec-amt");
     amt.appendChild(el("span", risks ? "chip bad" : "chip", risks ? risks + " at risk" : "nothing at risk"));
-    if (rs.window) s.appendChild(el("p", "note", "Use over the last " + rs.window + ": CPU at p95, memory at its peak, each sized with headroom."));
+    if (rs.window) s.appendChild(el("p", "note", "Use over the last " + rs.window + ": CPU at p95 of the pods that ran an hour or more (of every pod where none did), memory at its peak, each sized with headroom." + (rs.lookback ? " A shrink is checked against the last " + rs.lookback + ", so a quiet week never shrinks what a busy one needs." : "")));
 
     if (cl) {
-      var room = el("div", "room");
-      [["cpu", "CPU", fmt.cores], ["memory", "Memory", fmt.bytes]].forEach(function (r) {
-        var k = r[0], all = cl.allocatable[k] || 1;
-        var row = el("div", "room-row");
-        row.appendChild(el("span", "room-k", r[1]));
-        // Two bars on one scale: what is asked now, and what would be asked
-        // after both changes; the rule is the cluster's room.
-        var keep = Math.max(0, cl.requested[k] - cl.frees[k]);
-        var after = keep + cl.adds[k];
-        var scale = Math.max(all, cl.requested[k], after);
-        var bars = el("div", "room-bars");
-        [["now", [["now", cl.requested[k]]]], ["after", [["keep", keep], ["adds", cl.adds[k]]]]].forEach(function (b) {
-          var bar = el("div", "room-bar " + b[0]);
-          var segs = el("div", "room-segs");
-          b[1].forEach(function (p) {
-            var seg = el("i", "rs-" + p[0]);
-            seg.style.width = Math.max(0, p[1] / scale * 100).toFixed(2) + "%";
-            segs.appendChild(seg);
-          });
-          bar.appendChild(segs);
-          var edge = el("span", "room-edge");
-          edge.style.left = (all / scale * 100).toFixed(2) + "%";
-          bar.appendChild(edge);
-          bars.appendChild(bar);
+      if (pools) {
+        pools.forEach(function (p) {
+          var box = el("div", "pool");
+          box.appendChild(el("div", "pool-head", (p.name === "untainted" ? "Untainted pool" : "Pool " + p.name) + " · " + fmt.plural((p.nodes || []).length, "node") + (p.workloads ? " · " + fmt.plural(p.workloads, "change") : "")));
+          box.appendChild(el("p", "note", "Asks for " + of(p.requested.cpu, p.allocatable.cpu, fmt.cores) + " and " + of(p.requested.memory, p.allocatable.memory, fmt.bytes) + ". " + fitting(p)));
+          box.appendChild(roomBars(p));
+          s.appendChild(box);
         });
-        row.appendChild(bars);
-        var v = el("span", "room-v");
-        v.appendChild(el("span", null, of(cl.requested[k], all, r[2]) + " now"));
-        v.appendChild(el("span", after > all ? "bad" : null, after > all ? r[2](after - all) + " past the room after" : of(after, all, r[2]) + " after"));
-        row.appendChild(v);
-        room.appendChild(row);
-      });
-      var lg = el("div", "legend");
-      [["now", "asked now"], ["keep", "asked after shrinking"], ["adds", "added by fixing"], ["edge", "the cluster's room"]].forEach(function (p) {
-        var sp = el("span");
-        sp.appendChild(el("i", "sw rs-" + p[0]));
-        sp.appendChild(document.createTextNode(p[1]));
-        lg.appendChild(sp);
-      });
-      room.appendChild(lg);
-      s.appendChild(room);
+      } else {
+        s.appendChild(roomBars(cl));
+      }
 
       if (!own.length) s.appendChild(el("p", "empty", "Every workload's requests fit its use."));
       // The verdicts at a glance, worst first; each opens its group.
@@ -997,7 +1019,9 @@
     name.appendChild(el("span", "dim", w.namespace + " / "));
     name.appendChild(document.createTextNode(w.workload));
     who.appendChild(name);
-    who.appendChild(el("div", "li-sub", fmt.name(w.kind) + " · " + (w.pods ? fmt.plural(w.pods, "pod") + " now" : "between runs")));
+    var lands = (w.pools || []).map(function (p) { return p.pool; });
+    var only = lands.length === 1 && lands[0] === "untainted";
+    who.appendChild(el("div", "li-sub", fmt.name(w.kind) + " · " + (w.pods ? fmt.plural(w.pods, "pod") + " now" : "between runs") + (lands.length && !only ? " · lands in " + lands.join("; ") : "")));
     sm.appendChild(who);
     var f = w.frees, out = f.cpu > 0.0005 || f.memory > 1048576, into = f.cpu < -0.0005 || f.memory < -1048576;
     var eff = el("div", "wl-eff");
@@ -1006,7 +1030,7 @@
       if (into) said.push("adds " + capacity({ cpu: Math.max(0, -f.cpu), memory: Math.max(0, -f.memory) }));
       if (out) said.push("frees " + capacity({ cpu: Math.max(0, f.cpu), memory: Math.max(0, f.memory) }));
       eff.appendChild(el("div", null, said.join(" · ")));
-      eff.appendChild(el("div", "li-sub", w.per_month != null && Math.abs(w.per_month) > 0.005 ? money(Math.abs(w.per_month)) + " a month of the cluster" : "under a cent a month"));
+      eff.appendChild(el("div", "li-sub", w.per_month == null ? "not priced: the cluster's hosts have no price" : Math.abs(w.per_month) > 0.005 ? money(Math.abs(w.per_month)) + " a month of the cluster" : "under a cent a month"));
     } else {
       eff.appendChild(el("div", "li-sub", "changes a limit only"));
     }
@@ -1028,8 +1052,13 @@
         [["cpu", c.cpu], ["memory", c.memory]].forEach(function (r) {
           var m = r[1];
           if (!m || (!m.request && !m.p95 && !m.peak && !m.limit)) return;
-          body.appendChild(range(c.name, r[0], m, scale[r[0]] * 1.08));
+          body.appendChild(range(c.name + (c.init ? " (startup)" : ""), r[0], m, scale[r[0]] * 1.08));
         });
+      });
+      (w.autoscalers || []).forEach(function (a) {
+        if (!a.advised) return;
+        var what = (a.resource === "cpu" ? "CPU" : "memory") + " request" + (a.container ? " of " + a.container : "");
+        body.appendChild(el("div", "wl-scaler", "Autoscaler " + a.name + " adds pods past " + a.target + "% of the " + what + ". With the new request, set its target to " + a.advised + "% so it adds them at the same use."));
       });
       var lg = el("div", "legend");
       var marks = { use: 1, ask: 1, lim: 0, set: 0, newlim: 0 };
@@ -1087,6 +1116,7 @@
     row.appendChild(bar);
     row.appendChild(el("div", "rg-end", amount(top, resource)));
     if (m.reason) row.appendChild(el("div", "rg-reason", m.reason));
+    if (m.note) row.appendChild(el("div", "rg-note", cap(m.note) + "."));
     return row;
   }
 
@@ -1100,20 +1130,31 @@
   // the advised size where one is advised, the size it has elsewhere.
   function patch(w) {
     var where = { CronJob: "spec.jobTemplate.spec.template.spec", RunnerSet: "the runner template's spec" }[w.kind] || "spec.template.spec";
-    var out = ["# " + w.namespace + "/" + w.workload + ", " + where, "containers:"];
-    (w.containers || []).forEach(function (c) {
-      out.push("  - name: " + c.name, "    resources:");
-      var req = [], lim = [];
-      [["cpu", c.cpu], ["memory", c.memory]].forEach(function (r) {
-        var m = r[1], q = quantity[r[0]];
-        if (!m) return;
-        var ask = m.verdict ? m.recommended : m.request;
-        if (ask) req.push("        " + r[0] + ": " + q(ask));
-        var cap = m.verdict && m.recommended_limit ? m.recommended_limit : m.limit;
-        if (cap) lim.push("        " + r[0] + ": " + q(cap));
+    var out = ["# " + w.namespace + "/" + w.workload + ", " + where];
+    [["initContainers", true], ["containers", false]].forEach(function (part) {
+      var list = (w.containers || []).filter(function (c) { return !!c.init === part[1]; });
+      if (!list.length) return;
+      out.push(part[0] + ":");
+      list.forEach(function (c) {
+        out.push("  - name: " + c.name, "    resources:");
+        var req = [], lim = [];
+        [["cpu", c.cpu], ["memory", c.memory]].forEach(function (r) {
+          var m = r[1], q = quantity[r[0]];
+          if (!m) return;
+          var ask = m.verdict ? m.recommended : m.request;
+          if (ask) req.push("        " + r[0] + ": " + q(ask));
+          var cap = m.verdict && m.recommended_limit ? m.recommended_limit : m.limit;
+          if (cap) lim.push("        " + r[0] + ": " + q(cap));
+        });
+        if (req.length) out.push("      requests:", req.join("\n"));
+        if (lim.length) out.push("      limits:", lim.join("\n"));
       });
-      if (req.length) out.push("      requests:", req.join("\n"));
-      if (lim.length) out.push("      limits:", lim.join("\n"));
+    });
+    (w.autoscalers || []).forEach(function (a) {
+      if (!a.advised) return;
+      out.push("", "# autoscaler " + a.name + ", spec.metrics", a.container ? "- type: ContainerResource" : "- type: Resource", a.container ? "  containerResource:" : "  resource:", "    name: " + a.resource);
+      if (a.container) out.push("    container: " + a.container);
+      out.push("    target:", "      type: Utilization", "      averageUtilization: " + a.advised);
     });
     return out.join("\n");
   }

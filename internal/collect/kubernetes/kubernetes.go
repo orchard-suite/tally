@@ -42,8 +42,14 @@ type Workload struct {
 	Managed bool `json:"managed,omitempty"`
 	// Unsized says why the round could not size it, when it could not:
 	// its containers then carry their sizes but no use and no verdict.
-	Unsized    string      `json:"unsized,omitempty"`
-	Containers []Container `json:"containers"`
+	Unsized string `json:"unsized,omitempty"`
+	// Pools are the node pools its pods may land in, by their taints, with
+	// how many of its pods run in each now.
+	Pools []Placement `json:"pools,omitempty"`
+	// Autoscalers are the autoscalers that add its pods at a part of a
+	// request, and what the advice does to each.
+	Autoscalers []Autoscaler `json:"autoscalers,omitempty"`
+	Containers  []Container  `json:"containers"`
 }
 
 // Unsized is a workload a round could not size, and why.
@@ -54,18 +60,46 @@ type Unsized struct {
 
 // Container is one container of a workload's pods.
 type Container struct {
-	Name   string  `json:"name"`
+	Name string `json:"name"`
+	// Init marks a startup container: an init container that runs to its
+	// end before the others start. A sidecar, an init container that runs
+	// beside them (restartPolicy Always), is not one.
+	Init   bool    `json:"init,omitempty"`
 	CPU    Measure `json:"cpu"`
 	Memory Measure `json:"memory"`
 }
 
-// Requests is what the workload's pods ask for now, together.
+// Requests is what the workload's pods ask for now, together, as the
+// scheduler counts each pod (PodSize).
 func (w Workload) Requests() (cpu, memory float64) {
-	for _, c := range w.Containers {
-		cpu += c.CPU.Request
-		memory += c.Memory.Request
-	}
+	cpu = w.PodSize(func(c Container) float64 { return c.CPU.Request })
+	memory = w.PodSize(func(c Container) float64 { return c.Memory.Request })
 	return cpu * float64(w.Pods), memory * float64(w.Pods)
+}
+
+// PodSize is one pod's size of a value of its containers as the scheduler
+// counts it: the larger of its largest startup container alone, and its
+// other containers (sidecars with them) together. A startup container
+// ends before the others start, so the two never hold at once.
+func (w Workload) PodSize(value func(Container) float64) float64 {
+	var run, start float64
+	for _, c := range w.Containers {
+		if c.Init {
+			start = math.Max(start, value(c))
+		} else {
+			run += value(c)
+		}
+	}
+	return math.Max(run, start)
+}
+
+// Advised is a container resource's size once the advice is taken: the
+// advised request where it has a verdict, its request where it fits.
+func Advised(m Measure) float64 {
+	if m.Verdict != "" {
+		return m.Recommended
+	}
+	return m.Request
 }
 
 // Measure is one resource of one container, in cores or bytes, for the
@@ -75,9 +109,21 @@ type Measure struct {
 	Limit   float64 `json:"limit"`
 	P95     float64 `json:"p95"`
 	Peak    float64 `json:"peak"`
+	// Steady says P95 is read from the pods that ran SteadyLife or more,
+	// leaving out the startup of pods that lived only minutes (CPU only).
+	Steady bool `json:"steady,omitempty"`
+	// Lookback is the use over the lookback, longer than the window: CPU
+	// at p95, memory at its peak. A request is never shrunk under it, so a
+	// quiet week does not shrink what a busy one needs. Read only for a
+	// container the window alone would shrink.
+	Lookback float64 `json:"lookback,omitempty"`
 	// Kills is how many times the container restarted after the kernel
 	// killed it for its memory, over the window (memory only).
 	Kills float64 `json:"kills,omitempty"`
+	// KillLimit is the largest memory limit a killed pod had, 0 when it
+	// had none; absent when it was not read. Kills under a limit smaller
+	// than the one in force now are already answered (memory only).
+	KillLimit *float64 `json:"kill_limit,omitempty"`
 	// Throttled is the part of its CPU periods the limit held it back in,
 	// over the window (CPU only).
 	Throttled float64 `json:"throttled,omitempty"`
@@ -90,6 +136,9 @@ type Measure struct {
 	Verdict string `json:"verdict,omitempty"`
 	// Reason says why a risk is one.
 	Reason string `json:"reason,omitempty"`
+	// Note says what the verdict already weighed, such as kills a raised
+	// limit answered.
+	Note string `json:"note,omitempty"`
 }
 
 // Verdicts, the most urgent first.
@@ -160,7 +209,7 @@ func Size(v, floor, step float64) float64 {
 
 // JudgeCPU fills a CPU measure's recommendation and verdict.
 func (r Rule) JudgeCPU(m Measure, periods float64) Measure {
-	m.Recommended, m.RecommendedLimit, m.Verdict, m.Reason = 0, 0, "", ""
+	m.Recommended, m.RecommendedLimit, m.Verdict, m.Reason, m.Note = 0, 0, "", "", ""
 	if m.P95 > 0 {
 		m.Recommended = Size(m.P95*(1+r.Headroom), CPUFloor, CPUStep)
 	}
@@ -171,18 +220,29 @@ func (r Rule) JudgeCPU(m Measure, periods float64) Measure {
 		m.Recommended = math.Max(m.Recommended, m.Request)
 		return m
 	}
-	m.Verdict = r.verdict(m, m.P95)
+	m = r.judge(m, m.P95, CPUFloor, CPUStep)
 	return withinLimit(m, CPUFloor, CPUStep)
 }
 
 // JudgeMemory fills a memory measure's recommendation and verdict.
 func (r Rule) JudgeMemory(m Measure) Measure {
-	m.Recommended, m.RecommendedLimit, m.Verdict, m.Reason = 0, 0, "", ""
+	m.Recommended, m.RecommendedLimit, m.Verdict, m.Reason, m.Note = 0, 0, "", "", ""
 	if m.Peak > 0 {
 		m.Recommended = Size(m.Peak*(1+r.Headroom), MemoryFloor, MemoryStep)
 	}
+	// A kill under a smaller limit than the one in force now was answered
+	// when the limit was raised: it is noted, and the peak against the
+	// limit now judges the rest.
+	answered := m.Kills >= 1 && m.KillLimit != nil && m.Limit > *m.KillLimit
+	if answered {
+		was := "no limit"
+		if *m.KillLimit > 0 {
+			was = "a limit of " + Quantity(*m.KillLimit)
+		}
+		m.Note = fmt.Sprintf("killed for memory %s in the window under %s; its limit is %s now", times(m.Kills), was, Quantity(m.Limit))
+	}
 	switch {
-	case m.Kills >= 1:
+	case m.Kills >= 1 && !answered:
 		m.Reason = fmt.Sprintf("killed for memory %s in the window", times(m.Kills))
 	case m.Limit > 0 && m.Peak >= LimitAt*m.Limit:
 		m.Reason = fmt.Sprintf("peaked at %.0f%% of its limit", m.Peak/m.Limit*100)
@@ -195,8 +255,34 @@ func (r Rule) JudgeMemory(m Measure) Measure {
 		m.Recommended = math.Max(m.Recommended, m.Request)
 		return withinLimit(m, MemoryFloor, MemoryStep)
 	}
-	m.Verdict = r.verdict(m, m.Peak)
+	m = r.judge(m, m.Peak, MemoryFloor, MemoryStep)
 	return withinLimit(m, MemoryFloor, MemoryStep)
+}
+
+// judge gives a measure without trouble its verdict against its use. A
+// shrink also holds against the lookback's use: the request that fits is
+// never under it, and a request that fits the lookback is no over.
+func (r Rule) judge(m Measure, use, floor, step float64) Measure {
+	m.Verdict = r.verdict(m, use)
+	if m.Verdict == Over && m.Lookback > use {
+		m.Recommended = Size(m.Lookback*(1+r.Headroom), floor, step)
+		m.Verdict = r.verdict(m, m.Lookback)
+		said := "fits the use over the lookback, above the window's"
+		if m.Verdict == Over {
+			said = "sized to the use over the lookback, above the window's"
+		}
+		m.Note = strings.TrimPrefix(m.Note+"; "+said, "; ")
+	}
+	return m
+}
+
+// Quantity is a size in bytes as a manifest writes it: Mi, or Gi when whole.
+func Quantity(b float64) string {
+	mi := math.Round(b / (1 << 20))
+	if mi >= 1024 && math.Mod(mi, 1024) == 0 {
+		return strconv.FormatFloat(mi/1024, 'f', -1, 64) + "Gi"
+	}
+	return strconv.FormatFloat(mi, 'f', -1, 64) + "Mi"
 }
 
 // withinLimit raises the limit an advised request would pass: a request
@@ -235,11 +321,16 @@ func times(n float64) string {
 
 // Snapshot is one round's workloads and the cluster's room.
 type Snapshot struct {
-	At        time.Time  `json:"at"`
-	Window    string     `json:"window"`
+	At     time.Time `json:"at"`
+	Window string    `json:"window"`
+	// Lookback is the longer stretch a shrink is checked against.
+	Lookback  string     `json:"lookback,omitempty"`
 	Workloads []Workload `json:"workloads"`
-	// Allocatable is what the nodes offer pods: cores and bytes.
+	// Allocatable is what the schedulable nodes offer pods: cores and bytes.
 	Allocatable Capacity `json:"allocatable"`
+	// Pools are the schedulable nodes by their taints, each with what it
+	// offers and what every pod on it asks for now.
+	Pools []Pool `json:"pools,omitempty"`
 }
 
 // Capacity is an amount of CPU, in cores, and memory, in bytes.
@@ -256,6 +347,9 @@ const (
 	owner = `namespace_workload_pod:kube_pod_owner:relabel`
 	keys  = `namespace, workload, workload_type, container`
 	join  = ` * on (namespace, pod) group_left (workload, workload_type) `
+	// cpuUse and memoryUse are each container's use, from the same rules.
+	cpuUse    = `node_namespace_pod_container:container_cpu_usage_seconds_total:sum_irate`
+	memoryUse = `node_namespace_pod_container:container_memory_working_set_bytes`
 )
 
 // Resources is what a pod's containers ask for (kind requests) or may use
@@ -265,11 +359,45 @@ const (
 // counts; kube-state-metrics reports it under the init container metrics.
 // An init container that runs to completion first does not.
 func Resources(kind, sel, resource string) string {
-	if sel != "" {
-		sel += ", "
-	}
-	sel += `resource="` + resource + `"`
+	return running(kind, with(sel, `resource="`+resource+`"`))
+}
+
+// running is the containers and sidecars of Resources, over a selector.
+func running(kind, sel string) string {
 	return fmt.Sprintf(`(kube_pod_container_resource_%[1]s{%[2]s} or (kube_pod_init_container_resource_%[1]s{%[2]s} and on (namespace, pod, container) kube_pod_init_container_info{restart_policy="Always"}))`, kind, sel)
+}
+
+// sized is every container's size of one resource, startup containers
+// included: each container is judged on its own, and PodSize adds them
+// up as the scheduler does.
+func sized(kind, resource string) string {
+	sel := `resource="` + resource + `"`
+	return fmt.Sprintf(`(kube_pod_container_resource_%[1]s{%[2]s} or kube_pod_init_container_resource_%[1]s{%[2]s})`, kind, sel)
+}
+
+// with joins label matchers.
+func with(sel, more string) string {
+	if sel == "" {
+		return more
+	}
+	return sel + ", " + more
+}
+
+// startup picks the startup containers: init containers that are not
+// sidecars. A kube-state-metrics that does not say a restart policy leaves
+// the label out, which this reads as one that runs to its end.
+const startup = `restart_policy!="Always"`
+
+// PodRequests is each running or pending pod's CPU and memory requests as
+// the scheduler counts them, by namespace, pod, node, and resource: the
+// larger of its largest startup container alone, and its containers and
+// sidecars together. A startup container is weighed alone, since which
+// sidecars start before it is not in the metrics.
+func PodRequests() string {
+	r := `resource=~"cpu|memory"`
+	run := `sum by (namespace, pod, node, resource) ` + running("requests", r)
+	start := `max by (namespace, pod, node, resource) (kube_pod_init_container_resource_requests{` + r + `} and on (namespace, pod, container) kube_pod_init_container_info{` + startup + `})`
+	return `(max by (namespace, pod, node, resource) (label_replace(` + run + `, "part", "run", "", "") or label_replace(` + start + `, "part", "start", "", "")) and on (namespace, pod) (max by (namespace, pod) (kube_pod_status_phase{phase=~"Running|Pending"}) == 1))`
 }
 
 // Queries are the round's questions about now: they read each series at
@@ -277,7 +405,10 @@ func Resources(kind, sel, resource string) string {
 // running pods have; Parted asks the last one a workload's pods had.
 func Queries(window string) map[string]string {
 	now := func(kind, resource string) string {
-		return `max by (` + keys + `) (` + Resources(kind, "", resource) + join + owner + `)`
+		return `max by (` + keys + `) (` + sized(kind, resource) + join + owner + `)`
+	}
+	byOwner := func(expr, by string) string {
+		return `group by (namespace, workload, workload_type` + by + `) (` + expr + join + owner + `)`
 	}
 	return map[string]string{
 		"cpu_request":    now("requests", "cpu"),
@@ -286,9 +417,30 @@ func Queries(window string) map[string]string {
 		"memory_limit":   now("limits", "memory"),
 		"pods":           `count by (namespace, workload, workload_type) (` + owner + ` * on (namespace, pod) group_left () (max by (namespace, pod) (kube_pod_status_phase{phase=~"Running|Pending"}) == 1))`,
 		"cronjobs":       `group by (namespace, cronjob) (kube_cronjob_info)`,
-		"allocatable":    `sum by (resource) (kube_node_status_allocatable{resource=~"cpu|memory"})`,
+		// The nodes, their pools, and what every pod on them asks for.
+		"node_allocatable":   `max by (node, resource) (kube_node_status_allocatable{resource=~"cpu|memory"})`,
+		"node_taints":        `group by (node, key, value, effect) (kube_node_spec_taint{effect=~"NoSchedule|NoExecute"})`,
+		"node_unschedulable": `max by (node) (kube_node_spec_unschedulable) == 1`,
+		"node_requested":     `sum by (node, resource) (` + PodRequests() + `)`,
+		// Where each workload's pods are, finished ones included, and what
+		// lets them land: tolerations and node selectors, when
+		// kube-state-metrics exports them.
+		"placed":         `count by (namespace, workload, workload_type, node) (kube_pod_info{node!=""}` + join + owner + `)`,
+		"tolerations":    byOwner(`kube_pod_tolerations`, `, key, operator, value, effect`),
+		"node_selectors": `max without (pod, uid, instance, job, endpoint, service, container) (kube_pod_nodeselectors` + join + owner + `)`,
+		// The autoscalers whose target is a part of a request.
+		"autoscalers": `max by (namespace, horizontalpodautoscaler, metric_name, container, scaletargetref_kind, scaletargetref_name) (kube_horizontalpodautoscaler_spec_target_metric{metric_target_type="utilization"} * on (namespace, horizontalpodautoscaler) group_left (scaletargetref_kind, scaletargetref_name) kube_horizontalpodautoscaler_info)`,
 	}
 }
+
+// SteadyLife is how long a pod runs before its CPU counts as steady: the
+// p95 of a pod that lived only minutes is its startup.
+const SteadyLife = time.Hour
+
+// Samples is the question for how many samples of the CPU rule a
+// container that ran all of the last hour has, read in the namespace every
+// cluster runs: a pod that lived SteadyLife has about that many.
+const Samples = `max(count_over_time(` + cpuUse + `{namespace="kube-system"}[1h]))`
 
 // Parted are the round's questions over the window, about the pods (or
 // Jobs) of a Scope the window saw, in one part of them. Asked in the whole
@@ -299,31 +451,70 @@ func Queries(window string) map[string]string {
 //
 // Use is each pod's own over the window, and a workload takes its busiest
 // pod's, so a size is one pod's. A workload with no pod running now takes
-// its last size from Last.
-func Parted(window string, s *Scope, p Part) map[string]string {
+// its last size from Last. With steady, the samples a pod that lived
+// SteadyLife has, CPU's p95 is also read from those pods alone.
+func Parted(window string, steady int, s *Scope, p Part) map[string]string {
 	pod := p.On(s, "pod")
 	owners := owners(s, p, "["+window+"]")
-	// use applies fn, such as max_over_time(, to each pod's series.
-	use := func(fn, metric string) string {
-		return fmt.Sprintf(`max by (`+keys+`) (%s%s[%s])`+join+`%s)`, fn, series(metric, pod...), window, owners)
-	}
+	use := uses(window, steady, pod, owners)
 	// sum drops an init container that runs to completion before the
 	// others; a sidecar stays. Use needs no such filter: the shaping drops
 	// a container with no use or size of its own.
 	sum := func(metric string) string {
 		return fmt.Sprintf(`sum by (`+keys+`) (((%s) unless on (namespace, pod, container) %s)`+join+`%s)`, metric, series("kube_pod_init_container_info", append([]string{`restart_policy!="Always"`}, pod...)...), owners)
 	}
-	cpu := `node_namespace_pod_container:container_cpu_usage_seconds_total:sum_irate`
-	memory := `node_namespace_pod_container:container_memory_working_set_bytes`
-	return map[string]string{
-		"cpu_p95":       use("quantile_over_time(0.95, ", cpu),
-		"cpu_peak":      use("max_over_time(", cpu),
-		"memory_p95":    use("quantile_over_time(0.95, ", memory),
-		"memory_peak":   use("max_over_time(", memory),
-		"memory_kills":  sum(fmt.Sprintf(`increase(%[1]s[%[3]s]) and on (namespace, pod, container) (max_over_time(%[2]s[%[3]s]) == 1)`, series("kube_pod_container_status_restarts_total", pod...), series("kube_pod_container_status_last_terminated_reason", append([]string{`reason="OOMKilled"`}, pod...)...), window)),
-		"cpu_periods":   sum(fmt.Sprintf(`increase(%s[%s])`, series("container_cpu_cfs_periods_total", append([]string{`container!=""`}, pod...)...), window)),
-		"cpu_throttled": sum(fmt.Sprintf(`increase(%s[%s])`, series("container_cpu_cfs_throttled_periods_total", append([]string{`container!=""`}, pod...)...), window)),
-		"job_owners":    fmt.Sprintf(`group by (namespace, job_name, owner_name) (max_over_time(%s[%s]))`, series("kube_job_owner", append([]string{`owner_kind="CronJob"`}, p.On(s, "job_name")...)...), window),
+	killed := fmt.Sprintf(`(increase(%[1]s[%[3]s]) > 0 and on (namespace, pod, container) (max_over_time(%[2]s[%[3]s]) == 1))`, series("kube_pod_container_status_restarts_total", pod...), series("kube_pod_container_status_last_terminated_reason", append([]string{`reason="OOMKilled"`}, pod...)...), window)
+	q := map[string]string{
+		"cpu_p95":      use("quantile_over_time(0.95, ", cpuUse),
+		"cpu_peak":     use("max_over_time(", cpuUse),
+		"memory_p95":   use("quantile_over_time(0.95, ", memoryUse),
+		"memory_peak":  use("max_over_time(", memoryUse),
+		"memory_kills": sum(fmt.Sprintf(`increase(%[1]s[%[3]s]) and on (namespace, pod, container) (max_over_time(%[2]s[%[3]s]) == 1)`, series("kube_pod_container_status_restarts_total", pod...), series("kube_pod_container_status_last_terminated_reason", append([]string{`reason="OOMKilled"`}, pod...)...), window)),
+		// The largest memory limit a killed pod had; 0 for a pod with none.
+		"memory_kill_limit": fmt.Sprintf(`max by (`+keys+`) (((max_over_time(%s[%s]) or %s * 0) and on (namespace, pod, container) %s)`+join+`%s)`, series("kube_pod_container_resource_limits", append([]string{`resource="memory"`}, pod...)...), window, killed, killed, owners),
+		"cpu_periods":       sum(fmt.Sprintf(`increase(%s[%s])`, series("container_cpu_cfs_periods_total", append([]string{`container!=""`}, pod...)...), window)),
+		"cpu_throttled":     sum(fmt.Sprintf(`increase(%s[%s])`, series("container_cpu_cfs_throttled_periods_total", append([]string{`container!=""`}, pod...)...), window)),
+		"job_owners":        fmt.Sprintf(`group by (namespace, job_name, owner_name) (max_over_time(%s[%s]))`, series("kube_job_owner", append([]string{`owner_kind="CronJob"`}, p.On(s, "job_name")...)...), window),
+		// The startup containers: init containers that are not sidecars.
+		"init": fmt.Sprintf(`group by (`+keys+`) (max_over_time(%s[%s])`+join+`%s)`, series("kube_pod_init_container_info", append([]string{startup}, pod...)...), window, owners),
+	}
+	if steady > 0 {
+		q["cpu_p95_steady"] = use(steadyP95(steady), cpuUse)
+	}
+	return q
+}
+
+// Lookback are the questions over the lookback, a stretch longer than the
+// window, for the use a shrink is checked against: CPU at p95, steady too,
+// and memory at its peak. They are asked only about the workloads the
+// window alone would shrink.
+func Lookback(lookback string, steady int, s *Scope, p Part) map[string]string {
+	use := uses(lookback, steady, p.On(s, "pod"), owners(s, p, "["+lookback+"]"))
+	q := map[string]string{
+		"cpu_p95_lookback":     use("quantile_over_time(0.95, ", cpuUse),
+		"memory_peak_lookback": use("max_over_time(", memoryUse),
+	}
+	if steady > 0 {
+		q["cpu_p95_steady_lookback"] = use(steadyP95(steady), cpuUse)
+	}
+	return q
+}
+
+// steadyMark stands in a use question's function for the steady p95.
+const steadyMark = "steady:"
+
+func steadyP95(steady int) string { return steadyMark + strconv.Itoa(steady) }
+
+// uses builds a use question: fn, such as max_over_time(, applied to each
+// pod's series over a range, the busiest pod of each workload taken. The
+// steady p95 keeps only the pods with the samples of SteadyLife.
+func uses(rng string, steady int, pod []string, owners string) func(fn, metric string) string {
+	return func(fn, metric string) string {
+		sel := series(metric, pod...)
+		if n, ok := strings.CutPrefix(fn, steadyMark); ok {
+			return fmt.Sprintf(`max by (`+keys+`) ((quantile_over_time(0.95, %[1]s[%[2]s]) and on (namespace, pod, container) (count_over_time(%[1]s[%[2]s]) >= %[3]s))`+join+`%[4]s)`, sel, rng, n, owners)
+		}
+		return fmt.Sprintf(`max by (`+keys+`) (%s%s[%s])`+join+`%s)`, fn, sel, rng, owners)
 	}
 }
 
@@ -360,7 +551,8 @@ func Seen(sl Slice, s *Scope, p Part) string {
 }
 
 // Last are the questions for the last size a workload with no pod running
-// now had: what its pods asked for (requests) and may use (limits), in a
+// now had: what its containers, startup ones included, asked for
+// (requests) and may use (limits), in a
 // slice of the window, in one part of a scope. A size comes from the pod
 // template, so the newest slice a workload's pods were seen in (Seen)
 // holds the size it has now; a workload takes the largest of its pods'
@@ -371,10 +563,9 @@ func Last(sl Slice, s *Scope, p Part) map[string]string {
 	owners := owners(s, p, rng)
 	last := func(kind, resource string) string {
 		r := `resource="` + resource + `"`
-		return fmt.Sprintf(`max by (`+keys+`) ((last_over_time(%[1]s%[4]s) or (last_over_time(%[2]s%[4]s) and on (namespace, pod, container) last_over_time(%[3]s%[4]s)))`+join+`%[5]s)`,
+		return fmt.Sprintf(`max by (`+keys+`) ((last_over_time(%[1]s%[3]s) or last_over_time(%[2]s%[3]s))`+join+`%[4]s)`,
 			series("kube_pod_container_resource_"+kind, append([]string{r}, pod...)...),
 			series("kube_pod_init_container_resource_"+kind, append([]string{r}, pod...)...),
-			series("kube_pod_init_container_info", append([]string{`restart_policy="Always"`}, pod...)...),
 			rng, owners)
 	}
 	return map[string]string{
@@ -462,7 +653,7 @@ func owned(kind, name string, cron map[string]string, namespace string) (string,
 // An unsized workload keeps its sizes but no use and no verdict, since a
 // window question it lacks would judge it on part of its pods; one the
 // answers name nowhere is listed with no containers.
-func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string, unsized []Unsized) ([]Workload, Capacity) {
+func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string, unsized []Unsized) ([]Workload, Room) {
 	cron := map[string]string{}
 	for _, s := range answers["job_owners"] {
 		cron[s.Labels["namespace"]+"/"+s.Labels["job_name"]] = s.Labels["owner_name"]
@@ -471,7 +662,7 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string, uns
 	for _, s := range answers["cronjobs"] {
 		cronjobs[s.Labels["namespace"]+"/"+s.Labels["cronjob"]] = true
 	}
-	type key struct{ ns, kind, name string }
+	type key = wkey
 	pods := map[key]int{}
 	for _, s := range answers["pods"] {
 		kind, name, ok := owned(s.Labels["workload_type"], s.Labels["workload"], cron, s.Labels["namespace"])
@@ -480,14 +671,24 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string, uns
 		}
 	}
 	// A cell keeps a size the running pods have apart from the last one
-	// the window saw: the running pods' wins.
+	// the window saw: the running pods' wins. It keeps the steady p95 and
+	// the lookback's use apart until the container is judged.
 	type cell struct {
 		Measure
 		periods                float64
 		nowRequest, nowLimit   bool
 		lastRequest, lastLimit float64
+		steady, lookAll        float64
+		lookSteady             float64
+		hasSteady, hasLook     bool
+		killLimit              float64
+		hasKillLimit           bool
 	}
-	byKey := map[key]map[string]*[2]cell{}
+	type ctr struct {
+		cells [2]cell
+		init  bool
+	}
+	byKey := map[key]map[string]*ctr{}
 	for name, samples := range answers {
 		for _, s := range samples {
 			if s.Labels["workload"] == "" || s.Labels["container"] == "" {
@@ -500,20 +701,28 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string, uns
 			k := key{s.Labels["namespace"], kind, wl}
 			cs, ok := byKey[k]
 			if !ok {
-				cs = map[string]*[2]cell{}
+				cs = map[string]*ctr{}
 				byKey[k] = cs
 			}
 			c, ok := cs[s.Labels["container"]]
 			if !ok {
-				c = &[2]cell{}
+				c = &ctr{}
 				cs[s.Labels["container"]] = c
 			}
-			cpu, mem := &c[0], &c[1]
+			cpu, mem := &c.cells[0], &c.cells[1]
 			// Runs of one owner fold together: the largest size and use,
 			// every kill, every throttled period.
 			switch name {
+			case "init":
+				c.init = true
 			case "cpu_p95":
 				cpu.P95 = math.Max(cpu.P95, s.Value)
+			case "cpu_p95_steady":
+				cpu.steady, cpu.hasSteady = math.Max(cpu.steady, s.Value), true
+			case "cpu_p95_lookback":
+				cpu.lookAll, cpu.hasLook = math.Max(cpu.lookAll, s.Value), true
+			case "cpu_p95_steady_lookback":
+				cpu.lookSteady = math.Max(cpu.lookSteady, s.Value)
 			case "cpu_peak":
 				cpu.Peak = math.Max(cpu.Peak, s.Value)
 			case "cpu_request":
@@ -532,6 +741,8 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string, uns
 				mem.P95 = math.Max(mem.P95, s.Value)
 			case "memory_peak":
 				mem.Peak = math.Max(mem.Peak, s.Value)
+			case "memory_peak_lookback":
+				mem.lookAll, mem.hasLook = math.Max(mem.lookAll, s.Value), true
 			case "memory_request":
 				mem.Request, mem.nowRequest = math.Max(mem.Request, s.Value), true
 			case "memory_limit":
@@ -542,6 +753,8 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string, uns
 				mem.lastLimit = math.Max(mem.lastLimit, s.Value)
 			case "memory_kills":
 				mem.Kills += s.Value
+			case "memory_kill_limit":
+				mem.killLimit, mem.hasKillLimit = math.Max(mem.killLimit, s.Value), true
 			}
 		}
 	}
@@ -555,6 +768,9 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string, uns
 		}
 		return ""
 	}
+	ps, node := pools(answers)
+	lands := newLanding(answers, ps, node, cron)
+	scalers := autoscalers(answers)
 	out := make([]Workload, 0, len(byKey))
 	for k, cs := range byKey {
 		n := pods[k]
@@ -562,8 +778,10 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string, uns
 		if !live {
 			continue
 		}
-		w := Workload{Namespace: k.ns, Workload: k.name, Kind: k.kind, Pods: n, Managed: k.kind == StaticPod || matches(managed, k.ns), Unsized: reason(k)}
-		for name, c := range cs {
+		w := Workload{Namespace: k.ns, Workload: k.name, Kind: k.kind, Pods: n, Managed: k.kind == StaticPod || matches(managed, k.ns), Unsized: reason(k), Pools: lands.of(k)}
+		w.Autoscalers = append(w.Autoscalers, scalers[wkey{k.ns, strings.ToLower(k.kind), k.name}]...)
+		for name, ct := range cs {
+			c := &ct.cells
 			for i := range c {
 				if !c[i].nowRequest {
 					c[i].Request = c[i].lastRequest
@@ -575,7 +793,7 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string, uns
 			if w.Unsized != "" {
 				if c[0].Request > 0 || c[0].Limit > 0 || c[1].Request > 0 || c[1].Limit > 0 {
 					size := func(m Measure) Measure { return Measure{Request: m.Request, Limit: m.Limit} }
-					w.Containers = append(w.Containers, Container{Name: name, CPU: size(c[0].Measure), Memory: size(c[1].Measure)})
+					w.Containers = append(w.Containers, Container{Name: name, Init: ct.init, CPU: size(c[0].Measure), Memory: size(c[1].Measure)})
 				}
 				continue
 			}
@@ -588,9 +806,35 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string, uns
 			} else {
 				cpu.Throttled = 0
 			}
-			w.Containers = append(w.Containers, Container{Name: name, CPU: rule.JudgeCPU(cpu.Measure, cpu.periods), Memory: rule.JudgeMemory(c[1].Measure)})
+			// CPU is judged on the pods that ran long enough to be steady,
+			// where any did; a workload whose pods all live minutes, such as
+			// a CronJob's, is judged on them all.
+			if cpu.hasSteady {
+				cpu.P95, cpu.Steady = cpu.steady, true
+			}
+			if cpu.hasLook {
+				cpu.Lookback = cpu.lookAll
+				if cpu.Steady && cpu.lookSteady > 0 {
+					cpu.Lookback = cpu.lookSteady
+				}
+			}
+			mem := c[1]
+			if mem.hasLook {
+				mem.Lookback = mem.lookAll
+			}
+			if mem.hasKillLimit {
+				v := mem.killLimit
+				mem.KillLimit = &v
+			}
+			w.Containers = append(w.Containers, Container{Name: name, Init: ct.init, CPU: rule.JudgeCPU(cpu.Measure, cpu.periods), Memory: rule.JudgeMemory(mem.Measure)})
 		}
-		sort.Slice(w.Containers, func(i, j int) bool { return w.Containers[i].Name < w.Containers[j].Name })
+		sort.Slice(w.Containers, func(i, j int) bool {
+			if w.Containers[i].Init != w.Containers[j].Init {
+				return w.Containers[j].Init
+			}
+			return w.Containers[i].Name < w.Containers[j].Name
+		})
+		advise(&w)
 		out = append(out, w)
 	}
 	for i, u := range unsized {
@@ -604,16 +848,7 @@ func Shape(answers map[string][]promapi.Sample, rule Rule, managed []string, uns
 		}
 		return out[i].Workload < out[j].Workload
 	})
-	var room Capacity
-	for _, s := range answers["allocatable"] {
-		switch s.Labels["resource"] {
-		case "cpu":
-			room.CPU = s.Value
-		case "memory":
-			room.Memory = s.Value
-		}
-	}
-	return out, room
+	return out, room(ps)
 }
 
 // matches says a namespace matches one of the patterns, such as aks-*.
@@ -626,6 +861,11 @@ func matches(patterns []string, namespace string) bool {
 	return false
 }
 
+// DefaultLookback is how far back a shrink is checked when K8S_LOOKBACK is
+// unset: four weeks, so one quiet week does not shrink what a busy one
+// needs.
+const DefaultLookback = "28d"
+
 // DefaultManaged are the namespaces the platform sizes when K8S_MANAGED is
 // unset: the cluster's own and a managed cluster's add-ons.
 const DefaultManaged = "kube-system,aks-*"
@@ -635,6 +875,8 @@ type Collector struct {
 	prom     *promapi.Client
 	window   string
 	hours    int
+	lookback string
+	lookHrs  int
 	interval time.Duration
 	rule     Rule
 	managed  []string
@@ -667,6 +909,14 @@ func FromEnv(log *slog.Logger, inst *collect.Instruments) (*Collector, error) {
 	if err != nil {
 		return nil, fmt.Errorf("K8S_WINDOW: %w", err)
 	}
+	lookback := os.Getenv("K8S_LOOKBACK")
+	if lookback == "" {
+		lookback = DefaultLookback
+	}
+	lookHrs, err := collect.WindowHours(lookback)
+	if err != nil {
+		return nil, fmt.Errorf("K8S_LOOKBACK: %w", err)
+	}
 	list := os.Getenv("K8S_MANAGED")
 	if list == "" {
 		list = DefaultManaged
@@ -688,6 +938,8 @@ func FromEnv(log *slog.Logger, inst *collect.Instruments) (*Collector, error) {
 		prom:     prom,
 		window:   window,
 		hours:    hours,
+		lookback: lookback,
+		lookHrs:  lookHrs,
 		interval: collect.Interval(os.Getenv("K8S_INTERVAL"), 15*time.Minute),
 		rule:     rule,
 		managed:  managed,
@@ -778,15 +1030,29 @@ func (c *Collector) round(ctx context.Context) error {
 		c.plans[name] = plan
 		return samples, nil
 	}
-	var err error
+	// The samples a pod that lived SteadyLife has; none read, CPU is
+	// judged on every pod.
+	steady := 0
+	samples, err := c.prom.Query(ctx, Samples)
+	if err != nil {
+		c.inst.Upstream(ctx, "prometheus", collect.Failed)
+		return fmt.Errorf("samples: %w", err)
+	}
+	c.inst.Upstream(ctx, "prometheus", collect.OK)
+	if len(samples) > 0 {
+		steady = int(math.Round(samples[0].Value * SteadyLife.Hours()))
+	}
+	if steady == 0 {
+		c.log.WarnContext(ctx, "cpu judged on every pod", "reason", "the Prometheus has no CPU samples in kube-system over the last hour to tell a steady pod by")
+	}
 	if answers["runner_sets"], err = ask("runner_sets", nil, func(p Part) string { return RunnerSets(c.window, p) }); err != nil {
 		return err
 	}
 	scope := ScopeOf(answers)
 	c.log.InfoContext(ctx, "window scope", "workloads", scope.Len())
 	if scope.Len() > 0 {
-		for name := range Parted(c.window, scope, Whole) {
-			if answers[name], err = ask(name, scope, func(p Part) string { return Parted(c.window, scope, p)[name] }); err != nil {
+		for name := range Parted(c.window, steady, scope, Whole) {
+			if answers[name], err = ask(name, scope, func(p Part) string { return Parted(c.window, steady, scope, p)[name] }); err != nil {
 				return err
 			}
 		}
@@ -817,18 +1083,55 @@ func (c *Collector) round(ctx context.Context) error {
 			}
 		}
 	}
-	unsized := make([]Unsized, len(refused))
-	for i, m := range refused {
-		unsized[i] = Unsized{Member: m, Reason: "the Prometheus refused " + strings.Join(why[m], ", ") + " even for its pods alone"}
+	shape := func() ([]Workload, Room, []Unsized) {
+		unsized := make([]Unsized, len(refused))
+		for i, m := range refused {
+			unsized[i] = Unsized{Member: m, Reason: "the Prometheus refused " + strings.Join(why[m], ", ") + " even for its pods alone"}
+		}
+		w, r := Shape(answers, c.rule, c.managed, unsized)
+		return w, r, unsized
 	}
-	workloads, room := Shape(answers, c.rule, c.managed, unsized)
+	workloads, room, unsized := shape()
+	// A shrink the window advises is checked against the lookback: the
+	// workloads it would shrink are read again over it, and judged again.
+	if c.lookHrs > c.hours {
+		if shrink := scope.Only(Shrinking(workloads)).Without(refused); shrink.Len() > 0 {
+			for name := range Lookback(c.lookback, steady, shrink, Whole) {
+				if answers[name], err = ask(name, shrink, func(p Part) string { return Lookback(c.lookback, steady, shrink, p)[name] }); err != nil {
+					return err
+				}
+			}
+			workloads, room, unsized = shape()
+		}
+	}
 	if len(workloads) == 0 {
 		return fmt.Errorf("no workload has requests or use; the Prometheus lacks the Kubernetes recording rules (%s)", owner)
 	}
-	snap := &Snapshot{At: time.Now().UTC(), Window: c.window, Workloads: workloads, Allocatable: room}
+	snap := &Snapshot{At: time.Now().UTC(), Window: c.window, Workloads: workloads, Allocatable: room.Allocatable, Pools: room.Pools}
+	if c.lookHrs > c.hours {
+		snap.Lookback = c.lookback
+	}
 	c.latest.Store(snap)
-	c.log.InfoContext(ctx, "workloads measured", "workloads", len(snap.Workloads), "unsized", len(unsized), "window", c.window)
+	c.log.InfoContext(ctx, "workloads measured", "workloads", len(snap.Workloads), "unsized", len(unsized), "window", c.window, "steady_samples", steady, "pools", len(room.Pools))
 	return nil
+}
+
+// Shrinking are the sized workloads with a container resource the advice
+// would shrink.
+func Shrinking(ws []Workload) []Member {
+	var out []Member
+	for _, w := range ws {
+		if w.Unsized != "" {
+			continue
+		}
+		for _, c := range w.Containers {
+			if c.CPU.Verdict == Over || c.Memory.Verdict == Over {
+				out = append(out, Member{Namespace: w.Namespace, Workload: w.Workload, Kind: w.Kind})
+				break
+			}
+		}
+	}
+	return out
 }
 
 // Sliced is the separator between a question's name and its slice of the
@@ -909,7 +1212,7 @@ func (c *Collector) register() error {
 	}
 	gauges := []gauge{
 		{"tally.k8s.cpu.request_cores", "{core}", "CPU one of the workload's pods requests for the container, in cores.", false, func(c Container) float64 { return c.CPU.Request }},
-		{"tally.k8s.cpu.p95_cores", "{core}", "CPU the container used at the 95th percentile over the window, in its busiest pod, in cores.", true, func(c Container) float64 { return c.CPU.P95 }},
+		{"tally.k8s.cpu.p95_cores", "{core}", "CPU the container used at the 95th percentile over the window, in its busiest pod of those that ran an hour or more (of every pod where none did), in cores.", true, func(c Container) float64 { return c.CPU.P95 }},
 		{"tally.k8s.cpu.limit_cores", "{core}", "CPU limit on the container, in cores.", false, func(c Container) float64 { return c.CPU.Limit }},
 		{"tally.k8s.memory.request_bytes", "By", "Memory one of the workload's pods requests for the container.", false, func(c Container) float64 { return c.Memory.Request }},
 		{"tally.k8s.memory.p95_bytes", "By", "Memory the container held at the 95th percentile over the window, in its busiest pod.", true, func(c Container) float64 { return c.Memory.P95 }},

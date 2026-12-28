@@ -170,8 +170,8 @@ const (
 )
 
 // qRequested is each node's asks: its running and pending pods' requests,
-// and apart from them, what it holds back from pods. Shape adds the two.
-var qRequested = `sum by (node, resource) ((` + kubernetes.Resources("requests", "", "cpu") + ` or ` + kubernetes.Resources("requests", "", "memory") + `) and on (namespace, pod) (max by (namespace, pod) (kube_pod_status_phase{phase=~"Running|Pending"}) == 1))` +
+// each pod as the scheduler counts it, and apart from them, what it holds back from pods. Shape adds the two.
+var qRequested = `sum by (node, resource) (` + kubernetes.PodRequests() + `)` +
 	` or label_replace(sum by (node, resource) (kube_node_status_capacity{resource=~"cpu|memory"} - kube_node_status_allocatable{resource=~"cpu|memory"}), "part", "reserved", "", "")`
 
 // Collector reads the machines every interval.

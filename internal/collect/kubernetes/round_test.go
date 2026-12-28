@@ -92,9 +92,25 @@ func TestARoundSizesTheRestAroundARefusedWorkload(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
-	c := &Collector{prom: promapi.New(prom.URL), window: "7d", hours: 168, interval: time.Minute, rule: DefaultRule, log: slog.New(slog.NewJSONHandler(&logs, nil)), inst: inst}
+	c := &Collector{prom: promapi.New(prom.URL), window: "7d", hours: 168, lookback: "28d", lookHrs: 672, interval: time.Minute, rule: DefaultRule, log: slog.New(slog.NewJSONHandler(&logs, nil)), inst: inst}
 	if err := c.round(context.Background()); err != nil {
 		t.Fatalf("round: %v", err)
+	}
+	// Only the workload the window would shrink is read over the lookback.
+	var looked int
+	for _, q := range asked {
+		if strings.Contains(q, "[28d]") {
+			looked++
+			if !strings.Contains(q, "shop") || strings.Contains(q, "nightly") || strings.Contains(q, "repo-a-runner") {
+				t.Errorf("the lookback reads only the shrinking workload: %s", q)
+			}
+		}
+	}
+	if looked != 2 {
+		t.Errorf("asked %d lookback questions, want 2 with no steady count", looked)
+	}
+	if c.Latest().Lookback != "28d" {
+		t.Errorf("snapshot lookback %q", c.Latest().Lookback)
 	}
 	by := map[string]Workload{}
 	for _, w := range c.Latest().Workloads {

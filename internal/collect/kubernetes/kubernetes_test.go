@@ -129,7 +129,7 @@ func TestTroubleIsARisk(t *testing.T) {
 
 func TestShapeKeepsTheWorkloadsThatRunNow(t *testing.T) {
 	got, room := Shape(answers(t), DefaultRule, []string{"kube-system"}, nil)
-	if room.CPU != 16 || room.Memory != 64*1024*mi {
+	if room.Allocatable.CPU != 16 || room.Allocatable.Memory != 64*1024*mi {
 		t.Errorf("allocatable %+v", room)
 	}
 	by := map[string]Workload{}
@@ -188,7 +188,7 @@ func TestRankPutsRiskFirst(t *testing.T) {
 }
 
 func TestQueriesTakeTheBusiestPodOfEachWorkload(t *testing.T) {
-	q := Parted("7d", nil, Whole)
+	q := Parted("7d", 0, nil, Whole)
 	want := `max by (namespace, workload, workload_type, container) (quantile_over_time(0.95, node_namespace_pod_container:container_cpu_usage_seconds_total:sum_irate[7d]) * on (namespace, pod) group_left (workload, workload_type) max_over_time(namespace_workload_pod:kube_pod_owner:relabel[7d]))`
 	if q["cpu_p95"] != want {
 		t.Errorf("cpu_p95 =\n%s\nwant\n%s", q["cpu_p95"], want)
@@ -209,7 +209,7 @@ func TestQueriesTakeTheBusiestPodOfEachWorkload(t *testing.T) {
 		}
 	}
 	now := Queries("7d")
-	if want := `max by (namespace, workload, workload_type, container) (` + Resources("requests", "", "memory") + ` * on (namespace, pod) group_left (workload, workload_type) namespace_workload_pod:kube_pod_owner:relabel)`; now["memory_request"] != want {
+	if want := `max by (namespace, workload, workload_type, container) ((kube_pod_container_resource_requests{resource="memory"} or kube_pod_init_container_resource_requests{resource="memory"}) * on (namespace, pod) group_left (workload, workload_type) namespace_workload_pod:kube_pod_owner:relabel)`; now["memory_request"] != want {
 		t.Errorf("memory_request =\n%s\nwant\n%s", now["memory_request"], want)
 	}
 	// Questions about now read one instant: none has a range, so none is
@@ -250,7 +250,7 @@ func partPicksEverySeries(t *testing.T, s *Scope, p Part) {
 	}
 	window := regexp.MustCompile(`(` + selectorRe.String() + `|[a-zA-Z_:]+)\[7d\]`)
 	infos := regexp.MustCompile(`kube_pod_init_container_info` + selectorRe.String()[len(`([a-zA-Z_:][a-zA-Z0-9_:]*)`):])
-	for name, expr := range Parted("7d", s, p) {
+	for name, expr := range Parted("7d", 60, s, p) {
 		uses := window.FindAllStringSubmatch(expr, -1)
 		if len(uses) == 0 {
 			t.Errorf("%s reads no window: %s", name, expr)
@@ -869,7 +869,7 @@ func TestSlicesDoubleBackToTheWindow(t *testing.T) {
 	sel := regexp.MustCompile(`([a-zA-Z_:]+)` + selectorRe.String()[len(`([a-zA-Z_:][a-zA-Z0-9_:]*)`):] + `\[2h\] offset 1h`)
 	for name, expr := range Last(Slice{1, 2}, scope, Whole) {
 		uses := sel.FindAllStringSubmatch(expr, -1)
-		if len(uses) != 4 {
+		if len(uses) != 3 {
 			t.Errorf("%s reads %d slices: %s", name, len(uses), expr)
 		}
 		for _, u := range uses {

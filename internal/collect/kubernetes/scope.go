@@ -238,6 +238,19 @@ func (s *Scope) Without(drop []Member) *Scope {
 	return rest
 }
 
+// Only is the scope of just the members keep names.
+func (s *Scope) Only(keep []Member) *Scope {
+	in, _ := s.cut(func(m Member) bool {
+		for _, k := range keep {
+			if k.Is(m.Namespace, m.Kind, m.Workload) {
+				return true
+			}
+		}
+		return false
+	})
+	return in
+}
+
 // cut splits the scope by its members. An entry keeps its hash, so a
 // member stays in the same part of either side as of the whole.
 func (s *Scope) cut(in func(Member) bool) (yes, no *Scope) {

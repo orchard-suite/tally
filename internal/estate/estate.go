@@ -165,6 +165,8 @@ type CloudLine struct {
 type Rightsizing struct {
 	// Window is what the workloads' use is read over.
 	Window string `json:"window,omitempty"`
+	// Lookback is the longer stretch a shrink is checked against.
+	Lookback string `json:"lookback,omitempty"`
 	// Cluster is the cluster's room and what the changes do to it, when
 	// the workloads are read.
 	Cluster *Cluster `json:"cluster,omitempty"`
@@ -178,11 +180,14 @@ type Rightsizing struct {
 }
 
 // Cluster is the cluster's room and what the workloads' changes do to it,
-// workloads the platform sizes left out.
+// whole and by node pool. What is asked counts every pod; what the
+// changes free and add leaves out the workloads the platform sizes.
 type Cluster struct {
-	// Allocatable is what the nodes offer pods.
+	// Allocatable is what the schedulable nodes offer pods.
 	Allocatable kubernetes.Capacity `json:"allocatable"`
-	// Requested is what the running pods ask for now.
+	// Requested is what every running or pending pod on the pools asks
+	// for now; without the pools, what the workloads ask for, those the
+	// platform sizes left out.
 	Requested kubernetes.Capacity `json:"requested"`
 	// Frees is what shrinking every over request frees now.
 	Frees kubernetes.Capacity `json:"frees"`
@@ -190,6 +195,19 @@ type Cluster struct {
 	Adds kubernetes.Capacity `json:"adds"`
 	// PerMonth is what the cluster costs a month, when its hosts are priced.
 	PerMonth *float64 `json:"per_month,omitempty"`
+	// Pools are the node pools, each with the changes that land in it: a
+	// workload's change lands where its pods run, or in the first pool it
+	// may land in when none runs.
+	Pools []PoolFit `json:"pools"`
+}
+
+// PoolFit is one node pool's room and what the changes do to it.
+type PoolFit struct {
+	kubernetes.Pool
+	Frees kubernetes.Capacity `json:"frees"`
+	Adds  kubernetes.Capacity `json:"adds"`
+	// Workloads is how many of the workloads with a change land in it.
+	Workloads int `json:"workloads"`
 }
 
 // WorkloadFit is one workload with a container that does not fit.
@@ -201,6 +219,11 @@ type WorkloadFit struct {
 	Managed   bool   `json:"managed,omitempty"`
 	// Verdict is its most urgent container verdict.
 	Verdict string `json:"verdict"`
+	// Pools are the node pools it may land in, with its pods in each now.
+	Pools []kubernetes.Placement `json:"pools,omitempty"`
+	// Autoscalers are the autoscalers that add its pods at a part of a
+	// request, and the target that keeps each where it is after the change.
+	Autoscalers []kubernetes.Autoscaler `json:"autoscalers,omitempty"`
 	// Frees is what its changes free now, across its pods: negative where
 	// they add.
 	Frees kubernetes.Capacity `json:"frees"`
@@ -304,11 +327,31 @@ func Allocate(workloads []kubernetes.Workload, clusterPerMonth float64) []Namesp
 // Workloads lists every workload with a container that does not fit, the
 // most urgent first and then the most each frees or adds, and the
 // cluster's room. perMonth is the cluster's cost a month, 0 when it is not
-// priced.
+// priced. A change is one pod's size as the scheduler counts it
+// (Workload.PodSize), before the advice and after, times its pods now.
 func Workloads(snap *kubernetes.Snapshot, perMonth float64) ([]WorkloadFit, *Cluster) {
-	cl := &Cluster{Allocatable: snap.Allocatable}
+	cl := &Cluster{Allocatable: snap.Allocatable, Pools: []PoolFit{}}
 	if perMonth > 0 {
 		cl.PerMonth = &perMonth
+	}
+	pool := map[string]*PoolFit{}
+	for _, p := range snap.Pools {
+		cl.Pools = append(cl.Pools, PoolFit{Pool: p})
+		cl.Requested.CPU += p.Requested.CPU
+		cl.Requested.Memory += p.Requested.Memory
+	}
+	for i := range cl.Pools {
+		pool[cl.Pools[i].Name] = &cl.Pools[i]
+	}
+	// Without the nodes' own figures, what is asked is the workloads' own,
+	// those the platform sizes left out.
+	if len(snap.Pools) == 0 {
+		for _, w := range snap.Workloads {
+			if cpu, mem := w.Requests(); !w.Managed {
+				cl.Requested.CPU += cpu
+				cl.Requested.Memory += mem
+			}
+		}
 	}
 	share := func(c kubernetes.Capacity) float64 {
 		var s float64
@@ -322,30 +365,21 @@ func Workloads(snap *kubernetes.Snapshot, perMonth float64) ([]WorkloadFit, *Clu
 	}
 	out := []WorkloadFit{}
 	for _, w := range snap.Workloads {
-		cpu, mem := w.Requests()
-		if !w.Managed {
-			cl.Requested.CPU += cpu
-			cl.Requested.Memory += mem
-		}
-		f := WorkloadFit{Namespace: w.Namespace, Workload: w.Workload, Kind: w.Kind, Pods: w.Pods, Managed: w.Managed, Containers: w.Containers}
+		f := WorkloadFit{Namespace: w.Namespace, Workload: w.Workload, Kind: w.Kind, Pods: w.Pods, Managed: w.Managed, Pools: w.Pools, Autoscalers: w.Autoscalers, Containers: w.Containers}
 		rank := kubernetes.Rank("")
 		for _, c := range w.Containers {
-			for _, m := range []struct {
-				m   kubernetes.Measure
-				add *float64
-			}{{c.CPU, &f.Frees.CPU}, {c.Memory, &f.Frees.Memory}} {
-				if m.m.Verdict == "" {
-					continue
-				}
-				if r := kubernetes.Rank(m.m.Verdict); r < rank {
+			for _, v := range []string{c.CPU.Verdict, c.Memory.Verdict} {
+				if r := kubernetes.Rank(v); v != "" && r < rank {
 					rank = r
 				}
-				*m.add += (m.m.Request - m.m.Recommended) * float64(w.Pods)
 			}
 		}
 		if rank == kubernetes.Rank("") {
 			continue
 		}
+		pods := float64(w.Pods)
+		f.Frees.CPU = (w.PodSize(func(c kubernetes.Container) float64 { return c.CPU.Request }) - w.PodSize(func(c kubernetes.Container) float64 { return kubernetes.Advised(c.CPU) })) * pods
+		f.Frees.Memory = (w.PodSize(func(c kubernetes.Container) float64 { return c.Memory.Request }) - w.PodSize(func(c kubernetes.Container) float64 { return kubernetes.Advised(c.Memory) })) * pods
 		f.Verdict = kubernetes.Verdicts[rank]
 		f.Share = share(f.Frees)
 		if perMonth > 0 {
@@ -353,11 +387,11 @@ func Workloads(snap *kubernetes.Snapshot, perMonth float64) ([]WorkloadFit, *Clu
 			f.PerMonth = &v
 		}
 		if !w.Managed {
-			for _, part := range []struct{ v, frees, adds *float64 }{{&f.Frees.CPU, &cl.Frees.CPU, &cl.Adds.CPU}, {&f.Frees.Memory, &cl.Frees.Memory, &cl.Adds.Memory}} {
-				if *part.v > 0 {
-					*part.frees += *part.v
-				} else {
-					*part.adds -= *part.v
+			add(&cl.Frees, &cl.Adds, f.Frees, 1)
+			for _, l := range lands(w.Pools) {
+				if p := pool[l.pool]; p != nil {
+					add(&p.Frees, &p.Adds, f.Frees, l.part)
+					p.Workloads++
 				}
 			}
 		}
@@ -377,6 +411,47 @@ func Workloads(snap *kubernetes.Snapshot, perMonth float64) ([]WorkloadFit, *Clu
 		return a.Workload < b.Workload
 	})
 	return out, cl
+}
+
+// add counts a part of a change: what it frees into frees, what it adds
+// into adds.
+func add(frees, adds *kubernetes.Capacity, change kubernetes.Capacity, part float64) {
+	for _, r := range []struct{ v, frees, adds *float64 }{{&change.CPU, &frees.CPU, &adds.CPU}, {&change.Memory, &frees.Memory, &adds.Memory}} {
+		if *r.v > 0 {
+			*r.frees += *r.v * part
+		} else {
+			*r.adds -= *r.v * part
+		}
+	}
+}
+
+// landed is a part of a workload's change and the pool it lands in.
+type landed struct {
+	pool string
+	part float64
+}
+
+// lands splits a workload's change over the pools its pods run in, by its
+// pods in each; with none running, it lands whole in the first pool it may
+// land in.
+func lands(ps []kubernetes.Placement) []landed {
+	var total int
+	for _, p := range ps {
+		total += p.Pods
+	}
+	if total == 0 {
+		if len(ps) == 0 {
+			return nil
+		}
+		return []landed{{ps[0].Pool, 1}}
+	}
+	var out []landed
+	for _, p := range ps {
+		if p.Pods > 0 {
+			out = append(out, landed{p.Pool, float64(p.Pods) / float64(total)})
+		}
+	}
+	return out
 }
 
 // Unsized lists the workloads the round could not size, by namespace and
@@ -545,6 +620,7 @@ func Build(s Sources, now time.Time) Costs {
 			c.Window = snap.Window
 			c.Namespaces = Allocate(snap.Workloads, clusterMonth)
 			c.Rightsizing.Window = snap.Window
+			c.Rightsizing.Lookback = snap.Lookback
 			c.Rightsizing.Workloads, c.Rightsizing.Cluster = Workloads(snap, clusterMonth)
 			c.Rightsizing.Unsized = Unsized(snap)
 		}

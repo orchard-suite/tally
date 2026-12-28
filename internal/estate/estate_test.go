@@ -300,3 +300,53 @@ func TestUnsizedWorkloadsAreListedApart(t *testing.T) {
 		t.Errorf("unsized %+v", u)
 	}
 }
+
+// A startup container's change is not added to the others': a pod holds
+// the larger of its largest startup container alone and its other
+// containers, sidecars with them, together.
+func TestAStartupChangeIsNotAddedToTheRest(t *testing.T) {
+	snap := &kubernetes.Snapshot{Allocatable: kubernetes.Capacity{CPU: 16, Memory: 1 << 36}, Workloads: []kubernetes.Workload{
+		{Namespace: "web", Workload: "shop", Kind: "deployment", Pods: 2, Containers: []kubernetes.Container{
+			{Name: "app", CPU: kubernetes.Measure{Request: 1, Recommended: 2, Verdict: kubernetes.Under}},
+			{Name: "proxy", CPU: kubernetes.Measure{Request: 0.5}},
+			{Name: "migrate", Init: true, CPU: kubernetes.Measure{Recommended: 1, Verdict: kubernetes.Unset}},
+		}},
+	}}
+	fits, cl := Workloads(snap, 0)
+	// One pod holds 1.5 cores now and 2.5 after; the startup container's
+	// core fits inside them. Two pods add 2, not 4.
+	if !near(fits[0].Frees.CPU, -2) || !near(cl.Adds.CPU, 2) {
+		t.Errorf("adds %v, cluster %+v", fits[0].Frees.CPU, cl.Adds)
+	}
+}
+
+// The room is each node pool's: what every pod there asks for, and the
+// changes of the workloads whose pods run there, split by their pods; a
+// workload with none running lands in the first pool it may.
+func TestChangesLandInThePoolsTheirPodsRunIn(t *testing.T) {
+	gi := float64(1 << 30)
+	snap := &kubernetes.Snapshot{
+		Allocatable: kubernetes.Capacity{CPU: 32, Memory: 128 * gi},
+		Pools: []kubernetes.Pool{
+			{Name: kubernetes.Untainted, Nodes: []string{"node-1", "node-2"}, Allocatable: kubernetes.Capacity{CPU: 16, Memory: 64 * gi}, Requested: kubernetes.Capacity{CPU: 9.5, Memory: 30 * gi}},
+			{Name: "pool=ci:NoSchedule", Nodes: []string{"ci-1"}, Allocatable: kubernetes.Capacity{CPU: 16, Memory: 64 * gi}, Requested: kubernetes.Capacity{CPU: 2, Memory: 4 * gi}},
+		},
+		Workloads: []kubernetes.Workload{
+			{Namespace: "web", Workload: "shop", Kind: "deployment", Pods: 3, Pools: []kubernetes.Placement{{Pool: kubernetes.Untainted, Pods: 2}, {Pool: "pool=ci:NoSchedule", Pods: 1}},
+				Containers: one(kubernetes.Measure{Request: 1, Recommended: 3, Verdict: kubernetes.Under}, kubernetes.Measure{})},
+			{Namespace: "batch", Workload: "nightly", Kind: kubernetes.CronJob, Pods: 1, Pools: []kubernetes.Placement{{Pool: kubernetes.Untainted}},
+				Containers: one(kubernetes.Measure{Request: 2, Recommended: 0.5, Verdict: kubernetes.Over}, kubernetes.Measure{})},
+		},
+	}
+	_, cl := Workloads(snap, 0)
+	if !near(cl.Requested.CPU, 11.5) || len(cl.Pools) != 2 {
+		t.Fatalf("cluster %+v", cl)
+	}
+	plain, ci := cl.Pools[0], cl.Pools[1]
+	if !near(plain.Adds.CPU, 4) || !near(plain.Frees.CPU, 1.5) || plain.Workloads != 2 {
+		t.Errorf("untainted %+v", plain)
+	}
+	if !near(ci.Adds.CPU, 2) || ci.Frees.CPU != 0 || ci.Workloads != 1 {
+		t.Errorf("ci %+v", ci)
+	}
+}

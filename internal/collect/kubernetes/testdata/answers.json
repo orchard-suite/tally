@@ -76,20 +76,6 @@
    "value": 1
   }
  ],
- "allocatable": [
-  {
-   "labels": {
-    "resource": "cpu"
-   },
-   "value": 16
-  },
-  {
-   "labels": {
-    "resource": "memory"
-   },
-   "value": 68719476736
-  }
- ],
  "cpu_p95": [
   {
    "labels": {
@@ -434,6 +420,22 @@
     "container": "init-externals"
    },
    "value": 90
+  }
+ ],
+ "node_allocatable": [
+  {
+   "labels": {
+    "node": "node-1",
+    "resource": "cpu"
+   },
+   "value": 16
+  },
+  {
+   "labels": {
+    "node": "node-1",
+    "resource": "memory"
+   },
+   "value": 68719476736
   }
  ]
 }

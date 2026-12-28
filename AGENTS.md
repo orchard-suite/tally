@@ -280,9 +280,16 @@ or judged. Tests that
   last snapshot; it never exports a zero as a reading.
 - Right-sizing judges what a person sizes and what runs now: a pod's
   owner folded up to its template (a CronJob, a runner set), never a pod
-  or a single run. Memory is sized to its peak and CPU to its p95; trouble
-  (kills, a limit's grip) outranks every size. Advice is a size a manifest
+  or a single run. Memory is sized to its peak and CPU to its p95 of the
+  pods that ran `SteadyLife` (every pod where none did); trouble (kills
+  under the limit in force now, a limit's grip) outranks every size. A
+  shrink never goes under the lookback's use. Advice is a size a manifest
   can hold: floored, rounded, and never a request over its limit.
+- A pod is counted as the scheduler counts it (`Workload.PodSize`,
+  `kubernetes.PodRequests`): the larger of its largest startup container
+  alone and its other containers, sidecars with them, together. Room is
+  by node pool (`pools.go`): nodes by their keep-off taints, what every
+  pod there asks, and the pools each workload may land in.
 - A window query about workloads' pods (or Jobs) belongs in
   `kubernetes.Parted`, where every selector of a pod's series takes the
   scope and the part (`Part.On`): the scope (`ScopeOf`) is the pods of

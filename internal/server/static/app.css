@@ -239,6 +239,10 @@ button { font: inherit; color: inherit; }
 
 /* ---------- capacity */
 .room { margin: 8px 0 26px; }
+.pool { margin: 14px 0 0; }
+.pool-head { font-weight: 600; font-size: 14px; }
+.pool .note { margin: 4px 0 0; }
+.pool .room { margin-bottom: 14px; }
 .room-row { display: grid; grid-template-columns: 76px minmax(0, 1fr) 190px; gap: 18px; align-items: center; padding: 6px 0; }
 .room-k { font-weight: 550; }
 .room-bars { display: grid; gap: 4px; }
@@ -320,6 +324,7 @@ button { font: inherit; color: inherit; }
 .legend .mk.use { width: 16px; height: 10px; border-radius: 3px; background: color-mix(in srgb, var(--c-ai) 55%, transparent); }
 .rg-end { text-align: right; font-size: 12px; color: var(--mute); margin-top: 2px; }
 .rg-reason { font-size: 13px; color: var(--warn); margin-top: 6px; }
+.rg-note, .wl-scaler { font-size: 13px; color: var(--muted); margin-top: 6px; }
 .change { margin-top: 14px; border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; background: var(--paper); }
 .change-head { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px 6px 14px; border-bottom: 1px solid var(--rule); font-size: 13px; font-weight: 550; color: var(--ink-2); }
 .copy { border: 1px solid var(--rule-2); background: var(--bg); border-radius: 7px; padding: 4px 12px; font-size: 13px; font-weight: 550; cursor: pointer; min-height: 30px; }

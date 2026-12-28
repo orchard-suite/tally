@@ -640,20 +640,64 @@ request that fits is that use plus `K8S_HEADROOM` (0.3), never under 10m
 or 32 MiB, rounded up to 5m or 16 MiB. Each container resource gets one
 verdict, the most urgent first:
 
-- `risk`: in trouble now. Memory was killed for running out, or peaked at
-  90% of its limit; or a CPU limit held it back in a quarter of its
-  periods. The advice raises the limit to 1.5x the larger of the limit and
-  the use, and never shrinks the request.
+- `risk`: in trouble now. Memory was killed for running out under the
+  limit in force now, or peaked at 90% of its limit; or a CPU limit held
+  it back in a quarter of its periods. The advice raises the limit to 1.5x
+  the larger of the limit and the use, and never shrinks the request. A
+  kill in a pod whose memory limit was smaller than the one now was
+  answered when the limit was raised: it is noted, not a risk.
 - `under`: the request is under 0.8x the use.
 - `unset`: it uses the resource with no request.
 - `over`: the request is over 2x the use and the size that fits is smaller.
 
+CPU's p95 is read from the pods that ran an hour or more. A workload
+released many times a day has pods that live minutes, and their p95 is
+only their startup. Tally counts how many samples the CPU rule keeps in an
+hour, from the pods in `kube-system`, and keeps the pods with that many.
+A workload with no such pod, such as a CronJob whose runs are short, is
+judged on every pod.
+
+A shrink is checked against the lookback, `K8S_LOOKBACK` (28d), so a
+quiet week never shrinks what a busy one needs. The workloads the window
+alone would shrink are read again over the lookback: a request that fits
+the lookback's use is no `over`, and a shrink is sized to the larger use.
+A Prometheus that keeps less than the lookback answers from what it has.
+
+Startup containers, the init containers that run to their end before the
+others start, are sized like the rest, and a pod is counted as the
+scheduler counts it: the larger of its largest startup container alone,
+and its other containers, sidecars with them, together. Which sidecars
+start before a startup container is not in the metrics, so each is
+weighed alone.
+
 An advised request over its limit raises the limit with it. A workload's
-change frees or adds its containers' differences times its pods now, and
-its share is that part of the cluster's allocatable room, half by CPU and
-half by memory, the split that prices namespaces. Workloads in a
-`K8S_MANAGED` namespace (`kube-system,aks-*`) and static pods are judged
-but kept apart: the platform sizes them.
+change is one pod's size so counted, before the advice less after, times
+its pods now, and its share is that part of the cluster's allocatable
+room, half by CPU and half by memory, the split that prices namespaces.
+Workloads in a `K8S_MANAGED` namespace (`kube-system,aks-*`) and static
+pods are judged but kept apart: the platform sizes them.
+
+The room is by node pool: the schedulable nodes that share one set of
+`NoSchedule` and `NoExecute` taints. Each pool's asks are every running
+or pending pod on its nodes, the platform's own and every other
+workload's included. A workload lands in the pools its pods are on now,
+finished ones included, and, when kube-state-metrics exports
+`kube_pod_tolerations`, in each pool whose taints its pods tolerate,
+unless it has a node selector (`kube_pod_nodeselectors`, which
+kube-state-metrics exports only on opt-in): node labels are not in the
+metrics, so such a workload keeps the pools its pods are on. One with
+neither lands in the untainted pool. Required node affinity is not in
+the metrics. A change counts in the pools its pods run in, by its pods in
+each, and each pool says whether its changes still fit.
+
+An autoscaler whose target is a percent of a request adds pods at less
+use once the request shrinks. Tally reads each autoscaler's utilization
+targets (`kube_horizontalpodautoscaler_spec_target_metric`) and says the
+target that keeps it adding pods at the same use: the target times the
+request it reads now over the advised one, the whole pod's running
+containers or its one container. The change on the board carries it. An
+autoscaler whose target is an amount of use per pod is not moved by a
+request and is not listed.
 
 A size is the one a workload's running pods have now. A workload with
 none running, such as a CronJob between runs, takes the largest last size
@@ -780,6 +824,7 @@ page's telemetry goes through `POST /api/telemetry` as the Faro app
 | `COST_BUDGET_FIELD` | `budget_month_cents` | The catalog field that holds an entity's monthly budget, in cents, read beside a forecast |
 | `COST_TOKENS` | empty | `name=<sha256 hex of its token>,...`: who may read the cost ledger on the API port and its MCP tools |
 | `K8S_WINDOW`, `K8S_HEADROOM`, `K8S_INTERVAL` | `7d`, `0.3`, `15m` | The window workloads' use is read over, in whole days or hours; the headroom above use a size keeps (servers too); how often the workloads are read |
+| `K8S_LOOKBACK` | `28d` | The longer stretch a shrink is checked against, in whole days or hours; no longer than `K8S_WINDOW` turns the check off |
 | `K8S_MANAGED` | `kube-system,aks-*` | Namespace patterns the platform sizes, comma-separated: judged, but kept apart and out of the totals |
 | `MACHINES`, `MACHINES_SKIP`, `MACHINES_WINDOW` | off, empty, `7d` | `on` right-sizes servers from Prometheus; the hosts to leave out; the window their use is over |
 | `ADVISOR` | off | `on` reads Azure Advisor's VM right-sizing with the Azure identity |

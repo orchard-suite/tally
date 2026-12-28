@@ -1267,6 +1267,7 @@ components:
       required: [workloads, machines, advisor]
       properties:
         window: { type: string, description: What the workloads' use is read over, such as 7d. }
+        lookback: { type: string, description: "The longer stretch a shrink is checked against, such as 28d: a request is never shrunk under what it used there." }
         cluster: { $ref: "#/components/schemas/Cluster" }
         workloads:
           type: array
@@ -1298,14 +1299,57 @@ components:
         memory: { type: number, description: Bytes. }
     Cluster:
       type: object
-      description: The cluster's room and what the workloads' changes do to it; workloads the platform sizes are left out.
-      required: [allocatable, requested, frees, adds]
+      description: "The cluster's room and what the workloads' changes do to it, whole and by node pool. What is asked counts every pod; the changes leave out the workloads the platform sizes."
+      required: [allocatable, requested, frees, adds, pools]
       properties:
-        allocatable: { $ref: "#/components/schemas/Capacity" }
-        requested: { $ref: "#/components/schemas/Capacity" }
+        allocatable: { $ref: "#/components/schemas/Capacity", description: What the schedulable nodes offer pods. }
+        requested: { $ref: "#/components/schemas/Capacity", description: "What every running or pending pod asks for now, each pod as the scheduler counts it." }
         frees: { $ref: "#/components/schemas/Capacity" }
         adds: { $ref: "#/components/schemas/Capacity" }
         per_month: { type: number, description: "What the cluster's hosts cost a month, when they are priced." }
+        pools:
+          type: array
+          description: The schedulable nodes by their taints, each with the changes that land in it.
+          items: { $ref: "#/components/schemas/PoolFit" }
+    PoolFit:
+      type: object
+      description: "One node pool: the schedulable nodes that share one set of NoSchedule and NoExecute taints. A workload's change lands in the pools its pods run in, by its pods in each, or in the first pool it may land in when none runs."
+      required: [name, nodes, allocatable, requested, frees, adds, workloads]
+      properties:
+        name: { type: string, description: "Its taints, such as pool=ci:NoSchedule, or untainted." }
+        taints:
+          type: array
+          items: { $ref: "#/components/schemas/Taint" }
+        nodes: { type: array, items: { type: string } }
+        allocatable: { $ref: "#/components/schemas/Capacity" }
+        requested: { $ref: "#/components/schemas/Capacity", description: "What every pod on its nodes asks for now: the platform's and every other workload's." }
+        frees: { $ref: "#/components/schemas/Capacity" }
+        adds: { $ref: "#/components/schemas/Capacity" }
+        workloads: { type: integer, description: How many workloads with a change land in it. }
+    Taint:
+      type: object
+      required: [key, effect]
+      properties:
+        key: { type: string }
+        value: { type: string }
+        effect: { type: string, enum: [NoSchedule, NoExecute] }
+    Placement:
+      type: object
+      description: "A pool a workload's pods may land in: one its pods are on, or one whose taints they tolerate when kube-state-metrics exports tolerations and the workload has no node selector."
+      required: [pool, pods]
+      properties:
+        pool: { type: string }
+        pods: { type: integer, description: "Its pods on the pool's nodes now, finished ones included." }
+    Autoscaler:
+      type: object
+      description: An autoscaler that adds a workload's pods past a percent of a request. One whose target is an amount of use is not moved by a request and is not listed.
+      required: [name, resource, target]
+      properties:
+        name: { type: string }
+        resource: { type: string, enum: [cpu, memory] }
+        container: { type: string, description: "The container a container target reads; absent for the whole pod's." }
+        target: { type: number, description: The percent of the request it adds pods past. }
+        advised: { type: number, description: "The target that keeps it adding pods at the same use once the advice is taken; absent when the advice leaves the request." }
     WorkloadFit:
       type: object
       required: [namespace, workload, kind, pods, verdict, frees, share, containers]
@@ -1316,7 +1360,14 @@ components:
         pods: { type: integer, description: Its pods running or pending now. }
         managed: { type: boolean, description: "The platform sets its sizes: a static pod, or a namespace K8S_MANAGED names." }
         verdict: { type: string, enum: [risk, under, unset, over], description: Its most urgent container verdict. }
-        frees: { $ref: "#/components/schemas/Capacity" }
+        pools:
+          type: array
+          description: The node pools it may land in, with its pods in each now.
+          items: { $ref: "#/components/schemas/Placement" }
+        autoscalers:
+          type: array
+          items: { $ref: "#/components/schemas/Autoscaler" }
+        frees: { $ref: "#/components/schemas/Capacity", description: "One pod's size as the scheduler counts it, before the advice less after, times its pods now: the larger of its largest startup container and its other containers together." }
         share: { type: number, description: "What the changes free as a part of the cluster's room, half by CPU and half by memory; negative where they add." }
         per_month: { type: number, description: "share of the cluster's cost a month, when it is priced." }
         containers:
@@ -1327,6 +1378,7 @@ components:
       required: [name, cpu, memory]
       properties:
         name: { type: string }
+        init: { type: boolean, description: "A startup container: an init container that runs to its end before the others start. A sidecar is not one." }
         cpu: { $ref: "#/components/schemas/Measure" }
         memory: { $ref: "#/components/schemas/Measure" }
     Measure:
@@ -1338,12 +1390,16 @@ components:
         limit: { type: number }
         p95: { type: number }
         peak: { type: number }
+        steady: { type: boolean, description: "p95 is read from the pods that ran an hour or more, leaving out the startup of pods that lived only minutes (CPU)." }
+        lookback: { type: number, description: "The use over the lookback, CPU at p95 and memory at its peak, read only where the window alone would shrink the request." }
         kills: { type: number, description: "Restarts after an out-of-memory kill over the window (memory)." }
+        kill_limit: { type: number, description: "The largest memory limit a killed pod had, 0 for none. Kills under a smaller limit than the one now are answered, not a risk (memory)." }
         throttled: { type: number, description: "The part of its CPU periods its limit held it back in (CPU)." }
         recommended: { type: number, description: The request that fits. }
         recommended_limit: { type: number, description: "The limit that stops the trouble or holds the advised request; absent keeps the limit." }
         verdict: { type: string, enum: [risk, under, unset, over], description: "Absent when it fits." }
         reason: { type: string, description: Why a risk is one. }
+        note: { type: string, description: "What the verdict already weighed: kills a raised limit answered, or the lookback's use." }
     Recommendation:
       type: object
       description: A server's CPU or memory, or a VM Azure Advisor advises resizing.
