@@ -104,6 +104,9 @@ was asked.
   shared by every shipper on the machine, at most 200 a round) and reads
   the copy once the transcript is gone, so a new shipper, a reset, or a new
   rule posts the machine's whole history.
+- **It follows its own program.** When another build is put in its place,
+  the shipper ends its round and goes on as the new build, on a Mac or
+  Linux. On Windows the installer starts it again.
 - **The machine is the token's.** `SHIP_TOKENS` holds each machine's token
   as a sha256, so the list can live in git. The token itself stays on the
   machine (`TALLY_TOKEN_FILE`).
