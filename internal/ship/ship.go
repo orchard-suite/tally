@@ -177,13 +177,22 @@ func (s *Shipper) DeliverTo(deliver func(ctx context.Context, b usage.Batch) err
 	s.deliver = deliver
 }
 
-// Run ships a round now and every cfg.Every until ctx ends.
-func (s *Shipper) Run(ctx context.Context) error {
+// ErrNewer ends a run whose program was replaced: the caller starts the new
+// build.
+var ErrNewer = errors.New("another build of tally is in place")
+
+// Run ships a round now and every cfg.Every until ctx ends, or until newer
+// says another build is in this program's place. It never stops inside a
+// round. newer may be nil.
+func (s *Shipper) Run(ctx context.Context, newer func() bool) error {
 	t := time.NewTicker(s.cfg.Every)
 	defer t.Stop()
 	for {
 		if err := s.Round(ctx); err != nil && ctx.Err() == nil {
 			s.log.Error("ship round failed", "error", err)
+		}
+		if newer != nil && newer() {
+			return ErrNewer
 		}
 		select {
 		case <-ctx.Done():

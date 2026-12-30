@@ -411,7 +411,16 @@ func runShip(ctx context.Context, log *slog.Logger, args []string) error {
 	if len(args) == 1 {
 		return s.Round(ctx)
 	}
-	return s.Run(ctx)
+	self, err := os.Executable()
+	if err != nil {
+		return s.Run(ctx, nil)
+	}
+	err = s.Run(ctx, ship.Newer(self))
+	if errors.Is(err, ship.ErrNewer) {
+		log.Info("tally ship starts its new build", "was", version)
+		return ship.Again(self)
+	}
+	return err
 }
 
 // shipCost is `tally ship cost <run> [since]`: the run's cost and its busy time as one JSON line on
