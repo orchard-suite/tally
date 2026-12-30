@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/orchard-suite/tally/internal/agents"
@@ -34,4 +35,33 @@ func (s *Server) agentPeople(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, AgentPeople{Month: month, People: people})
+}
+
+// AgentPeopleUses is GET /v1/agents/people/uses: the plugins, skills, and
+// MCP servers each person's agents used on their machines.
+type AgentPeopleUses struct {
+	Days   int                 `json:"days"`
+	People []agents.PersonUses `json:"people"`
+}
+
+// agentPeopleUses names people, so it answers only a gateway key reader.
+func (s *Server) agentPeopleUses(w http.ResponseWriter, r *http.Request) {
+	days := 30
+	if v := r.URL.Query().Get("days"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 90 {
+			http.Error(w, "days is not a number from 1 to 90", http.StatusBadRequest)
+			return
+		}
+		days = n
+	}
+	loc, _ := s.zone("")
+	to := time.Now().Add(time.Minute)
+	people, err := s.cfg.Agents.PeopleUses(r.Context(), to.AddDate(0, 0, -days), to, loc)
+	if err != nil {
+		s.log.ErrorContext(r.Context(), "agent people uses not read", "error", err)
+		http.Error(w, "not read", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, AgentPeopleUses{Days: days, People: people})
 }

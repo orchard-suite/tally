@@ -493,6 +493,35 @@ func (s *Store) UseRows(ctx context.Context, from, to time.Time) ([]UseRow, erro
 	return out, r.Err()
 }
 
+// LastUse is one machine's uses of one skill, command, or tool, and the
+// last minute it did.
+type LastUse struct {
+	Machine string
+	Use
+	Last time.Time
+}
+
+// LastUses are each machine's uses from from up to to, with when each was
+// last used.
+func (s *Store) LastUses(ctx context.Context, from, to time.Time) ([]LastUse, error) {
+	r, err := s.db.QueryContext(ctx, `SELECT machine, kind, name, sum(count), max(minute) FROM uses WHERE minute >= ? AND minute < ? GROUP BY 1, 2, 3`, from.Unix(), to.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	var out []LastUse
+	for r.Next() {
+		var x LastUse
+		var last int64
+		if err := r.Scan(&x.Machine, &x.Kind, &x.Name, &x.Count, &last); err != nil {
+			return nil, err
+		}
+		x.Last = time.Unix(last, 0)
+		out = append(out, x)
+	}
+	return out, r.Err()
+}
+
 // Reach is how much one plugin or one of its skills was used: how many
 // times, and on how many machines.
 type Reach struct {

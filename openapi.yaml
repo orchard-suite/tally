@@ -584,6 +584,33 @@ paths:
               schema: { $ref: "#/components/schemas/AgentPeople" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/SignedOut" }
+  /v1/agents/people/uses:
+    get:
+      operationId: listAgentPeopleUses
+      tags: [usage]
+      summary: The plugins, skills, and MCP servers each person's agents used
+      description: |
+        What each person's agents used on their own machines over the last
+        days, the most used first, with the last day of each in the board's
+        zone. A person is listed only when a machine of theirs reported any
+        use, so a tool that is missing was not used, and a person who is
+        missing is not known. Only a gateway reader's token reads it, on
+        the API port. Only served when the agents collector is on.
+      security:
+        - gatewayToken: []
+      parameters:
+        - name: days
+          in: query
+          description: How many days back, 1 to 90. 30 when left out.
+          schema: { type: integer, minimum: 1, maximum: 90, default: 30 }
+      responses:
+        "200":
+          description: The people.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentPeopleUses" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/SignedOut" }
   /v1/usage:
     post:
       operationId: postUsage
@@ -1518,6 +1545,28 @@ components:
         shipped: { type: integer }
         shipped_cost: { type: number }
         priced: { type: boolean }
+    AgentPeopleUses:
+      type: object
+      required: [days, people]
+      properties:
+        days: { type: integer }
+        people:
+          type: array
+          items:
+            type: object
+            required: [person, uses]
+            properties:
+              person: { type: string, description: The device certificate's person, else the MACHINE_OWNERS name. }
+              uses:
+                type: array
+                items:
+                  type: object
+                  required: [kind, name, count, last]
+                  properties:
+                    kind: { type: string, enum: [plugin, skill, mcp_server] }
+                    name: { type: string }
+                    count: { type: integer }
+                    last: { type: string, format: date }
     AgentPeople:
       type: object
       required: [month, people]
