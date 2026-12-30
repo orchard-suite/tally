@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.28.1](https://github.com/orchard-suite/tally/compare/v1.28.0...v1.28.1) (2026-12-30)
+
+### Bug Fixes
+
+* **tally:** ship on as the new build when it lands ([45b9072](https://github.com/orchard-suite/tally/commit/45b9072c924f0e68bf953c2975ff8eb8db2bf854))
+
 ## [1.28.0](https://github.com/orchard-suite/tally/compare/v1.27.0...v1.28.0) (2026-12-30)
 
 ### Features
