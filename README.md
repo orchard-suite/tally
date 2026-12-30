@@ -391,6 +391,10 @@ Each person's agent work in a month, day by day at API prices, with the
 machines it came from, is `GET /v1/agents/people?month=2026-12` on the API
 port, for a gateway reader's token (`GATEWAY_TOKENS`). A person is a
 device's certificate's, else the machine's `MACHINE_OWNERS` name.
+`GET /v1/agents/people/uses?days=30` is what each of them used there: every
+plugin, skill, and MCP server, how often, and the last day. A person no
+machine reported for is not listed, so a tool that is missing was not used
+and a person who is missing is not known.
 
 ### A managed fleet
 

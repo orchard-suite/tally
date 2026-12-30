@@ -231,6 +231,7 @@ func (s *Server) API() http.Handler {
 	}
 	if s.cfg.Agents != nil {
 		mux.HandleFunc("GET /v1/agents/people", s.reader(s.cfg.GatewayTokens, "gateway", s.agentPeople))
+		mux.HandleFunc("GET /v1/agents/people/uses", s.reader(s.cfg.GatewayTokens, "gateway", s.agentPeopleUses))
 	}
 	return telemetry.Handler(mux, "api")
 }

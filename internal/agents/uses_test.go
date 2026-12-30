@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -128,5 +129,28 @@ func TestInstalledIsAMachinesWholeListAndCountsMachinesThatStillShip(t *testing.
 	}
 	if err := (Batch{}).Validate(); err == nil {
 		t.Error("a batch that says nothing is refused")
+	}
+}
+
+// A tool a person never used is missing from their row, and a person no
+// machine reported for is missing whole: a reader that mixed the two up
+// would call a tool unused on a computer nobody reads.
+func TestAPersonsUsesAreTheirMachinesPluginsAndServers(t *testing.T) {
+	day := time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC)
+	rows := []LastUse{
+		{"ada-1", Use{Kind: "skill", Name: "orrery:orrery-model", Count: 2}, day.AddDate(0, 0, -3)},
+		{"ada-2", Use{Kind: "tool", Name: "mcp__plugin_orrery_orrery__search_entities", Count: 3}, day},
+		{"ada-2", Use{Kind: "tool", Name: "mcp__billing__list", Count: 1}, day},
+		{"ada-2", Use{Kind: "skill", Name: "brief", Count: 1}, day},
+		{"bob-1", Use{Kind: "tool", Name: "Bash", Count: 4}, day},
+		{"lab", Use{Kind: "skill", Name: "brief", Count: 9}, day},
+	}
+	got := BuildPeopleUses(rows, map[string]string{"ada-1": "ada@example.com", "ada-2": "ada@example.com"}, map[string]string{"bob-1": "bob@example.com"}, time.FixedZone("CST", -6*3600))
+	want := []PersonUses{
+		{"ada@example.com", []ToolUse{{"plugin", "orrery", 5, "2026-12-29"}, {"mcp_server", "billing", 1, "2026-12-29"}, {"skill", "brief", 1, "2026-12-29"}}},
+		{"bob@example.com", []ToolUse{}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v", got)
 	}
 }
