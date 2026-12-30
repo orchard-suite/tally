@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.28.0](https://github.com/orchard-suite/tally/compare/v1.27.0...v1.28.0) (2026-12-30)
+
+### Features
+
+* **tally:** answer what each person's agents use ([038e306](https://github.com/orchard-suite/tally/commit/038e306d23c22319006f4e8a9551a2b65c07400d))
+
 ## [1.27.0](https://github.com/orchard-suite/tally/compare/v1.26.0...v1.27.0) (2026-12-28)
 
 ### Features
