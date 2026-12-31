@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.30.1](https://github.com/orchard-suite/tally/compare/v1.30.0...v1.30.1) (2026-12-31)
+
+### Bug Fixes
+
+* **tally:** take the newest security patches ([ea0a950](https://github.com/orchard-suite/tally/commit/ea0a9509a69b3874dc2f0767a5fdd25604cd6043))
+
 ## [1.30.0](https://github.com/orchard-suite/tally/compare/v1.29.0...v1.30.0) (2026-12-31)
 
 ### Features
