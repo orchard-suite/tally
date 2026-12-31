@@ -103,9 +103,12 @@ button { font: inherit; color: inherit; }
 .lede .fig.c-cloud { color: var(--c-cloud); }
 .lede .fig.c-ci { color: var(--c-ci); }
 .lede-alert .dot { flex: none; align-self: flex-start; margin-top: 7px; }
-.lede-alert { display: inline-flex; align-items: center; gap: 10px; margin: -14px 0 28px; padding: 9px 14px; border-radius: 10px; background: var(--bad-soft); color: var(--bad); font-weight: 600; font-size: 15px; text-decoration: none; }
+.lede-alert { display: inline-flex; align-items: center; gap: 10px; padding: 7px 14px; border-radius: 10px; background: var(--bad-soft); color: var(--bad); font-weight: 600; font-size: 15px; text-decoration: none; }
+.lede-alert { max-width: 100%; box-sizing: border-box; }
+.lede-alert > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lede-alert:hover { text-decoration: underline; text-underline-offset: 3px; }
-.lede-sub { font-size: 17.5px; line-height: 1.55; color: var(--ink-2); margin: 0 0 30px; max-width: 40em; text-wrap: pretty; }
+.lede-sub { font-size: 17.5px; line-height: 1.55; color: var(--ink-2); margin: 24px 0 0; max-width: 40em; text-wrap: pretty; }
+.lede-note { margin: 0 0 18px; }
 
 .split { display: flex; height: 52px; gap: 3px; border-radius: 12px; overflow: hidden; }
 .split-seg { flex: 1 1 0; min-width: 4px; display: flex; align-items: center; padding: 0; text-decoration: none; font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; }
@@ -159,6 +162,8 @@ button { font: inherit; color: inherit; }
 /* ---------- sections */
 .sec { padding: 40px 0 6px; border-top: 1px solid var(--rule); margin-top: 36px; scroll-margin-top: 8px; }
 .sec.off { opacity: 1; }
+/* The first section follows the lede with no rule between them. */
+#quarter { padding-top: 0; border-top: 0; margin-top: 12px; }
 .sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; margin-bottom: 6px; }
 .sec-head h2 { margin: 0; font-size: 24px; font-weight: 650; letter-spacing: -0.02em; }
 .sec-amt { display: flex; align-items: baseline; gap: 10px; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
@@ -361,6 +366,7 @@ button.cell:hover { box-shadow: 0 0 0 2px var(--ink-2); }
 .hm-legend .cell { width: 13px; height: 13px; border-radius: 3px; }
 .hm-legend span:first-child { margin-right: 4px; }
 .hm-legend span:last-child { margin-left: 4px; }
+.hm-about { margin: 12px 0 0; max-width: 316px; font-size: 13px; line-height: 1.5; color: var(--mute); }
 .hm-side { min-width: 0; display: grid; gap: 22px; }
 .hm-months { display: grid; gap: 2px; }
 .hm-mrow { display: grid; grid-template-columns: 196px minmax(0, 1fr) 76px; gap: 14px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--rule); }
@@ -501,7 +507,9 @@ button.cell:hover { box-shadow: 0 0 0 2px var(--ink-2); }
   .jump > summary::before { content: ""; width: 16px; height: 12px; background: linear-gradient(var(--ink) 0 2px, transparent 2px 5px, var(--ink) 5px 7px, transparent 7px 10px, var(--ink) 10px 12px); }
   .jump > summary::after { display: none; }
   .brand { min-height: 44px; }
-  .lede { font-size: 36px; }
+  .lede { font-size: 28px; margin-bottom: 12px; }
+  .lede-note { margin-bottom: 14px; }
+  .lede-alert { font-size: 14px; }
   .lede-sub { font-size: 16px; }
   .split { height: 40px; }
   .split-keys { gap: 12px 28px; }

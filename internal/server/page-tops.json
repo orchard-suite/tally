@@ -18,14 +18,14 @@
       "path": "/#agents",
       "view": "agents",
       "for": "the agents' work",
-      "at": "#quarter",
+      "at": "#quarter .heat",
       "wide": {
-        "above": 1,
-        "starts": "the last weeks square day"
+        "above": 2,
+        "starts": ""
       },
       "phone": {
-        "above": 1,
-        "starts": "the last weeks square day"
+        "above": 2,
+        "starts": ""
       }
     }
   ]
