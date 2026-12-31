@@ -78,6 +78,7 @@ type Store interface {
 	TakeFeed(ctx context.Context, claims []agents.Claim, stale []string, position int64) error
 	UnscopedItems(ctx context.Context, before time.Time, limit int) ([]string, error)
 	SetItemScope(ctx context.Context, item, scope string, at time.Time) error
+	KeepItemScope(ctx context.Context, item string, at time.Time) error
 	SetScopes(ctx context.Context, tree []agents.ScopeNode) error
 }
 
@@ -135,7 +136,8 @@ func (c *Collector) Run(ctx context.Context, done func(ok bool)) error {
 }
 
 // Round reads the feed from where the store left it, the scopes of items
-// not read lately, and the tree. A failed read stops the round with what it
+// not read lately, and the tree. An item removed from the hub keeps the
+// scope it last had and holds up nothing. A failed read stops the round with what it
 // took so far kept.
 func (c *Collector) Round(ctx context.Context) error {
 	pos, err := c.store.FeedPosition(ctx)
@@ -170,7 +172,13 @@ func (c *Collector) Round(ctx context.Context) error {
 				Scope *string `json:"scope"`
 			} `json:"card"`
 		}
-		if err := c.get(ctx, "/api/v1/items/"+url.PathEscape(item)+"?fields=scope", &card); err != nil {
+		if err := c.get(ctx, "/api/v1/items/"+url.PathEscape(item)+"?fields=scope", &card); errors.Is(err, errGone) {
+			if err := c.store.KeepItemScope(ctx, item, now); err != nil {
+				return err
+			}
+			c.log.InfoContext(ctx, "item gone; its last scope stands", "item", item)
+			continue
+		} else if err != nil {
 			return fmt.Errorf("item %s: %w", item, err)
 		}
 		scope := ""
@@ -192,6 +200,9 @@ func (c *Collector) Round(ctx context.Context) error {
 	return nil
 }
 
+// errGone is the hub's answer for what it no longer holds.
+var errGone = errors.New("gone")
+
 func (c *Collector) get(ctx context.Context, path string, into any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
 	if err != nil {
@@ -209,6 +220,9 @@ func (c *Collector) get(ctx context.Context, path string, into any) error {
 	case resp.StatusCode == http.StatusTooManyRequests:
 		c.inst.Upstream(ctx, "vantage", collect.Refused)
 		return fmt.Errorf("refused: %s", resp.Status)
+	case resp.StatusCode == http.StatusGone, resp.StatusCode == http.StatusNotFound:
+		c.inst.Upstream(ctx, "vantage", collect.OK)
+		return fmt.Errorf("%w: %s", errGone, resp.Status)
 	case resp.StatusCode != http.StatusOK:
 		c.inst.Upstream(ctx, "vantage", collect.Failed)
 		return errors.New(resp.Status)
