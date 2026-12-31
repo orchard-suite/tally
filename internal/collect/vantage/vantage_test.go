@@ -114,3 +114,56 @@ func TestRoundFollowsTheHub(t *testing.T) {
 		t.Fatalf("a failed round keeps what was taken: %d", p)
 	}
 }
+
+func TestARemovedItemHoldsUpNothing(t *testing.T) {
+	changes, err := os.ReadFile(filepath.Join("testdata", "changes.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopes, err := os.ReadFile(filepath.Join("testdata", "scopes.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/changes":
+			w.Write(changes)
+		case "/api/v1/items/ACME-7":
+			http.Error(w, "removed", http.StatusGone)
+		case "/api/v1/items/ACME-9":
+			io.WriteString(w, `{"card":{"scope":"payments"}}`)
+		case "/api/v1/scopes":
+			w.Write(scopes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer hub.Close()
+	inst, err := collect.NewInstruments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := agents.OpenStore(filepath.Join(t.TempDir(), "agents.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	if err := store.SetItemScope(ctx, "ACME-7", "billing", time.Now().Add(-90*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	c := New(hub.URL, "vpt_reader", store, slog.New(slog.NewTextHandler(io.Discard, nil)), inst, time.Minute)
+	if err := c.Round(ctx); err != nil {
+		t.Fatalf("one removed item stopped the round: %v", err)
+	}
+	l, err := store.Links(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Scopes["ACME-7"] != "billing" || l.Scopes["ACME-9"] != "payments" || len(l.Tree) == 0 {
+		t.Fatalf("the removed item keeps its scope and the rest is read: %+v", l)
+	}
+	if items, err := store.UnscopedItems(ctx, time.Now().Add(-time.Hour), 10); err != nil || len(items) != 0 {
+		t.Fatalf("a removed item is not asked for again at once: %v %v", items, err)
+	}
+}

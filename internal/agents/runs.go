@@ -144,6 +144,17 @@ func (s *Store) SetItemScope(ctx context.Context, item, scope string, at time.Ti
 	return err
 }
 
+// KeepItemScope notes that an item was asked for and is no longer there: the
+// scope it last had stands, and one never read counts to the whole estate.
+func (s *Store) KeepItemScope(ctx context.Context, item string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO run_items (item, scope, read_at) VALUES (?, '', ?)
+ON CONFLICT (item) DO UPDATE SET read_at = excluded.read_at`, item, at.Unix())
+	return err
+}
+
 // SetScopes replaces the scope tree.
 func (s *Store) SetScopes(ctx context.Context, tree []ScopeNode) error {
 	s.mu.Lock()
