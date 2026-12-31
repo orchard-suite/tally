@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.30.0](https://github.com/orchard-suite/tally/compare/v1.29.0...v1.30.0) (2026-12-31)
+
+### Features
+
+* **tally:** shut every port by default ([d758416](https://github.com/orchard-suite/tally/commit/d758416672b12926d6f530607e38af2238699a40))
+
 ## [1.29.0](https://github.com/orchard-suite/tally/compare/v1.28.2...v1.29.0) (2026-12-31)
 
 ### Features
