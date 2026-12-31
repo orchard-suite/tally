@@ -96,7 +96,9 @@
     var own = workloads.filter(function (w) { return !w.managed; });
     var risks = own.filter(function (w) { return w.verdict === "risk"; }).length;
 
-    // The lede: the figure, the biggest share, what the AI money bought.
+    // The lede: the figure and the biggest share. What the money bought and
+    // how it moved is said under the split, so the split starts at the top
+    // (ORC-4030).
     // The server's headline is the rate a month, this month so far and
     // last month, or the newest billed months.
     var head = (b.headline || [])[0], second = (b.headline || [])[1];
@@ -111,7 +113,6 @@
       if (second) then = "Last month came to " + money(second.amount) + "; it runs " + money(total) + " a month now.";
     } else parts = ["The estate runs ", [money(total), "fig"], " a month."];
     if (top && total > 0) parts.push(" " + NAMES[top.category] + (top.category === "ai" ? " are " : " is "), [fmt.pct(top.per_month / total), "fig c-" + top.category], " of it.");
-    if (months[lastMonth] && plans > 0) parts.push(" Agents did ", [money(months[lastMonth], { whole: true }), "fig c-ai"], " of work on the plans in " + fmt.monthShort(lastMonth) + ".");
     if (!total) parts = ["Nothing is metered yet."];
     lede.appendChild(say("h1", "lede", parts));
 
@@ -129,8 +130,7 @@
     if (cloud && !cloud.on && cloudTrend && cloudTrend.length) sub.push("Cloud is not counted; it was " + money(cloudTrend[cloudTrend.length - 1].v) + " a month when it last read.");
     var billedLast = (b.billed || []).filter(function (m) { return m.period === lastMonth && m.ai > 0; })[0];
     var basis = billedLast ? { cost: billedLast.ai, word: "the bill" } : { cost: plans, word: "the plans" };
-    if (months[lastMonth] && plans > 0) sub.push("At API prices that work was " + fmt.times(months[lastMonth] / basis.cost) + " " + (billedLast ? "its AI bill." : "what the plans cost."));
-    if (sub.length) lede.appendChild(el("p", "lede-sub", sub.join(" ")));
+    if (months[lastMonth] && plans > 0) sub.push("Agents did " + money(months[lastMonth], { whole: true }) + " of work on the plans in " + fmt.monthShort(lastMonth) + ". At API prices that was " + fmt.times(months[lastMonth] / basis.cost) + " " + (billedLast ? "its AI bill." : "what the plans cost."));
 
     // What needs the owner soon, said in the lede: a pool that runs dry in
     // the next two days, and what is in trouble now.
@@ -144,7 +144,10 @@
       if (urgent) said.push(urgent.names.join(" and ") + " runs dry " + fmt.when(new Date(urgent.at).toISOString()));
       if (risks) said.push(fmt.plural(risks, "workload") + (risks === 1 ? " is" : " are") + " in trouble now");
       alert.appendChild(el("span", null, "Needs you: " + said.join("; ") + "."));
-      lede.appendChild(alert);
+      var note = el("p", "lede-note");
+      note.setAttribute("role", "status");
+      note.appendChild(alert);
+      lede.appendChild(note);
     }
 
     // One bar splits the month.
@@ -190,6 +193,7 @@
       }
       lede.appendChild(keys);
     }
+    if (sub.length) lede.appendChild(el("p", "lede-sub", sub.join(" ")));
     host.appendChild(lede);
 
     // What comes up next.

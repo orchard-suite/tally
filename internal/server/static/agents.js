@@ -48,8 +48,8 @@
     q.setAttribute("aria-labelledby", "h-quarter");
     qh.appendChild(el("div", "sec-amt"));
     q.appendChild(qh);
-    q.appendChild(el("p", "say", "A square a day, shaded by its cost at API prices in four even groups of the active days. Pick one to open it below."));
     parts.quarter = el("div", "quarter");
+    parts.before = el("p", "hm-said");
     q.appendChild(parts.quarter);
     host.appendChild(q);
 
@@ -146,10 +146,13 @@
     else p.push(".");
     L.appendChild(say("h1", "lede", p));
     var dom = local(t).getDate(), dim = new Date(local(t).getFullYear(), local(t).getMonth() + 1, 0).getDate();
+    // Last month and this month's pace are said beside the squares, so the
+    // squares start at the top (ORC-4030).
     var sub = [];
     if (before) sub.push(fmt.month(lastMonth) + " came to " + money(before, { whole: true }) + (plans > 0 ? ", " + fmt.times(before / plans) + " the plans" : "") + ".");
     if (now && dom < dim) sub.push("At this pace, " + fmt.month(thisMonth).split(" ")[0] + " ends near " + money(now / dom * dim, { whole: true }) + ".");
-    if (sub.length) L.appendChild(el("p", "lede-sub", sub.join(" ")));
+    parts.before.textContent = sub.join(" ");
+    parts.before.hidden = !sub.length;
   }
 
   // ---------- the quarter
@@ -238,6 +241,7 @@
     var sel = el("span", "hm-key"); sel.appendChild(el("i", "cell l2 selected-key")); sel.appendChild(document.createTextNode("open day")); lg.appendChild(sel);
     var bu = el("span", "hm-key"); bu.appendChild(el("i", "cell l4 busiest")); bu.appendChild(document.createTextNode("busiest")); lg.appendChild(bu);
     left.appendChild(lg);
+    left.appendChild(el("p", "hm-about", "A square a day, shaded by its cost at API prices in four even groups of the active days. Pick one to open it below."));
     box.appendChild(left);
 
     // Beside it: the months, the hours, the busiest day.
@@ -282,6 +286,7 @@
       said.appendChild(document.createTextNode(", " + fmt.tokens(busiest.total) + " tokens."));
     }
     side.appendChild(said);
+    side.appendChild(parts.before);
     box.appendChild(side);
   }
 
