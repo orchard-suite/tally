@@ -633,6 +633,11 @@ paths:
           description: Stored.
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/UnknownToken" }
+        "409":
+          description: The machine reports through Tender, so its token writes nothing.
+          content:
+            text/plain:
+              schema: { type: string }
         "500": { $ref: "#/components/responses/Failed" }
     delete:
       operationId: withdrawUsage
@@ -649,6 +654,11 @@ paths:
         "204":
           description: Withdrawn.
         "401": { $ref: "#/components/responses/UnknownToken" }
+        "409":
+          description: The machine reports through Tender, so its token writes nothing.
+          content:
+            text/plain:
+              schema: { type: string }
         "500": { $ref: "#/components/responses/Failed" }
   /v1/cost/days:
     get:
@@ -2066,7 +2076,7 @@ components:
         next_reset: { $ref: "#/components/schemas/Refill" }
         consumers:
           type: array
-          description: Who used the pool over the last seven days, most costly first, from Claude Code's own token metrics. Only on the Claude pool's account-wide weekly limit.
+          description: Who used the pool over the last seven days, most costly first, from Claude Code's own token metrics. Only on the Claude pool's account-wide weekly limit, and only to the detail tier.
           items: { $ref: "#/components/schemas/PoolConsumer" }
     PoolConsumer:
       type: object

@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/orchard-suite/platformkit/v3/door"
-	"github.com/orchard-suite/platformkit/v3/telemetry"
+	"github.com/orchard-suite/platformkit/v3/guard"
 
 	"github.com/orchard-suite/tally/internal/agents"
 	"github.com/orchard-suite/tally/internal/collect"
@@ -64,6 +64,9 @@ type Config struct {
 	// metric over the last thirty days.
 	Prometheus *promapi.Client
 	Version    string
+	// AddressHeader is the header the proxy in front writes a caller's
+	// address to; empty takes the connection's own.
+	AddressHeader string
 	// Agents, when set, is the agent store: shippers post to it on the API
 	// port and the board reads its days.
 	Agents *agents.Collector
@@ -150,8 +153,9 @@ func New(cfg Config, sources estate.Sources, inst *collect.Instruments, relay ht
 
 // Session is the board: the page, its assets, its JSON, and the browser
 // telemetry relay.
-func (s *Server) Session() http.Handler {
-	mux := http.NewServeMux()
+func (s *Server) Session() *guard.Port {
+	mux := guard.NewMux()
+	var public []guard.Door
 	static, _ := fs.Sub(staticFS, "static")
 	files := http.FileServer(http.FS(static))
 	handle := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.gate.Func(h)) }
@@ -171,6 +175,7 @@ func (s *Server) Session() http.Handler {
 		if err != nil {
 			panic(err)
 		}
+		public = append(public, guard.Door{Pattern: "GET " + path, Why: "a device that installs the board reads it with no session"})
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", contentType)
 			w.Header().Set("Cache-Control", "public, max-age=86400")
@@ -192,13 +197,13 @@ func (s *Server) Session() http.Handler {
 	handle("GET /v1/cost/explain", s.costExplain)
 	handle("GET /v1/cost/months", s.costMonths)
 	mux.Handle("POST /api/telemetry", s.gate.Wrap(s.relay))
-	return telemetry.Handler(mux, "session")
+	return s.port(mux, guard.Config{Kind: guard.People, Public: public})
 }
 
 // API is the machine port: the health check, shippers' posts, and the
 // headroom a machine's agents have, each let in by its own bearer token.
-func (s *Server) API() http.Handler {
-	mux := http.NewServeMux()
+func (s *Server) API() *guard.Port {
+	mux := guard.NewMux()
 	// The version lets a deploy wait until the new release answers.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, struct {
@@ -233,7 +238,20 @@ func (s *Server) API() http.Handler {
 		mux.HandleFunc("GET /v1/agents/people", s.reader(s.cfg.GatewayTokens, "gateway", s.agentPeople))
 		mux.HandleFunc("GET /v1/agents/people/uses", s.reader(s.cfg.GatewayTokens, "gateway", s.agentPeopleUses))
 	}
-	return telemetry.Handler(mux, "api")
+	return s.port(mux, guard.Config{Kind: guard.Machines, Public: []guard.Door{
+		{Pattern: "GET /healthz", Why: "the kubelet and a deploy ask which release answers"},
+	}})
+}
+
+// port guards mux. A bad list of public doors is a mistake in this package,
+// so it stops the program.
+func (s *Server) port(mux *guard.Mux, cfg guard.Config) *guard.Port {
+	cfg.Service, cfg.AddressHeader = collect.Service, s.cfg.AddressHeader
+	p, err := guard.New(mux, cfg, s.log)
+	if err != nil {
+		panic(err)
+	}
+	return p
 }
 
 // Board is GET /v1/costs: the estate's costs, the trend, and the collectors.
@@ -566,12 +584,16 @@ func (s *Server) readPools(ctx context.Context) ([]pool.Pool, error) {
 }
 
 // pools is GET /v1/pools: every subscription pool, recorded and projected.
+// Who used a pool is each machine's spend, so it is the detail tier's.
 func (s *Server) pools(w http.ResponseWriter, r *http.Request) {
 	p, err := s.readPools(r.Context())
 	if err != nil {
 		s.log.WarnContext(r.Context(), "pools not read", "error", err)
 		http.Error(w, "pools not read", http.StatusBadGateway)
 		return
+	}
+	if users, _ := s.sees(r); !users {
+		p = pool.Unnamed(p)
 	}
 	writeJSON(w, p)
 }

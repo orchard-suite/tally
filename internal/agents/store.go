@@ -28,6 +28,10 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("agents store: %w", err)
 	}
+	if err := carryDevices(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("agents store: devices: %w", err)
+	}
 	return &Store{db: db}, nil
 }
 

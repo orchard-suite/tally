@@ -219,7 +219,9 @@ or judged. Tests that
   its pillars, the APIs it provides and calls, and its logo, `logo.svg`.
   The forge reader reads it from the repository and writes it into the
   catalog; the app never writes it itself.
-- `internal/server` answers on two ports. The session port (8080) is the
+- `internal/server` answers on two ports, each the kit's `guard.Port`: a
+  route is shut to a stranger until its pattern is on the port's public list
+  with a reason, and `shut_test.go` walks every route. The session port (8080) is the
   board, `GET /v1/costs`, `GET /v1/agents`, `GET /v1/agents/days`,
   `GET /v1/agents/spend`, `GET /v1/agents/orchestration`, `GET /v1/pools`, `GET /v1/burn`,
   `GET /v1/gateway/keys`, and the
@@ -246,7 +248,8 @@ or judged. Tests that
   `Report.Limit`: spend by user needs `DETAIL_ROLE`, the work and its
   conversations need `ADMIN_ROLE`, and everyone else gets totals and
   models. Spend by item, scope, and agent names no person, so every tier
-  sees it; an agent's host is a machine, so only the detail tier sees it
+  sees it; an agent's host is a machine, so only the detail tier sees it,
+  as it alone sees who used a pool (`pool.Unnamed`)
   (`SpendReport.Limit`). A new view of agent data decides which tier it belongs to.
 - `internal/server/static` is the board, plain scripts with no build:
   `app.js` is the core (formatting, the router, the rail's index, the

@@ -25,8 +25,9 @@ import (
 // Tally at, which each assertion names; DEVICE_ID_FROM and
 // DEVICE_PERSON_FROM say where the certificate names the device and the
 // person (platformkit's device package); TENDER_EVERY_MINUTES is how
-// often a caught-up device reports, 15 by default.
-func FromEnv(store *agents.Store, log *slog.Logger) (http.Handler, error) {
+// often a caught-up device reports, 15 by default. owner is who a machine
+// belongs to, or empty.
+func FromEnv(store *agents.Store, owner func(machine string) string, log *slog.Logger) (http.Handler, error) {
 	ca := os.Getenv("DEVICE_CA_FILE")
 	if ca == "" {
 		log.Info("tender.off", "component", "tender", "reason", "DEVICE_CA_FILE is not set, so no machine can report")
@@ -67,5 +68,5 @@ func FromEnv(store *agents.Store, log *slog.Logger) (http.Handler, error) {
 		reports.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcome)))
 	}
 	log.Info("tender.on", "component", "tender", "audience", audience, "every", every.String())
-	return door.Wrap(Handler(Options{Store: store, Every: every, Seen: seen, Log: log})), nil
+	return door.Wrap(Handler(Options{Store: store, Every: every, Owner: owner, Seen: seen, Log: log})), nil
 }

@@ -473,15 +473,41 @@ func (c *Collector) Enroll(byHash map[string]string) {
 	c.enrolled = byHash
 }
 
+// Owner is who MACHINE_OWNERS says machine belongs to, or empty.
+func (c *Collector) Owner(machine string) string { return c.owners[machine] }
+
+// writer is the machine r's token writes as. It answers the refusal itself:
+// an unknown token, or a machine whose device reports it, so nobody's token
+// changes what a certificate stands behind.
+func (c *Collector) writer(w http.ResponseWriter, r *http.Request, what string) (string, bool) {
+	ctx := r.Context()
+	machine := c.Machine(r)
+	if machine == "" {
+		c.log.WarnContext(ctx, what+" refused", "reason", "no token or an unknown token")
+		http.Error(w, "unknown token", http.StatusUnauthorized)
+		return "", false
+	}
+	held, err := c.store.Reported(ctx, machine)
+	if err != nil {
+		c.log.ErrorContext(ctx, what+" not judged", "machine", machine, "error", err)
+		http.Error(w, "not read", http.StatusInternalServerError)
+		return "", false
+	}
+	if held {
+		c.log.WarnContext(ctx, what+" refused", "machine", machine, "reason", "the machine reports through Tender")
+		http.Error(w, "this machine reports through Tender, so its token writes nothing", http.StatusConflict)
+		return "", false
+	}
+	return machine, true
+}
+
 // Ingest is POST /v1/usage: a shipper's batch, under the machine its
 // bearer token names.
 func (c *Collector) Ingest(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	machine := c.Machine(r)
-	if machine == "" {
-		c.log.WarnContext(ctx, "usage post refused", "reason", "no token or an unknown token")
+	machine, ok := c.writer(w, r, "usage post")
+	if !ok {
 		c.batches.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", collect.Refused)))
-		http.Error(w, "unknown token", http.StatusUnauthorized)
 		return
 	}
 	var b Batch
@@ -510,10 +536,8 @@ func (c *Collector) Ingest(w http.ResponseWriter, r *http.Request) {
 // start. A machine withdraws only its own.
 func (c *Collector) Withdraw(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	machine := c.Machine(r)
-	if machine == "" {
-		c.log.WarnContext(ctx, "usage withdrawal refused", "reason", "no token or an unknown token")
-		http.Error(w, "unknown token", http.StatusUnauthorized)
+	machine, ok := c.writer(w, r, "usage withdrawal")
+	if !ok {
 		return
 	}
 	n, err := c.store.Withdraw(ctx, machine)

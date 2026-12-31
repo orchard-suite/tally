@@ -2,6 +2,7 @@ package pool
 
 import (
 	"context"
+	"slices"
 	"sort"
 
 	"github.com/orchard-suite/tally/internal/collect/promapi"
@@ -92,5 +93,14 @@ func Consumers(cost, tokens, sub []promapi.Sample) []Consumer {
 		}
 		return out[a].Name < out[b].Name
 	})
+	return out
+}
+
+// Unnamed is pools without who used them.
+func Unnamed(pools []Pool) []Pool {
+	out := slices.Clone(pools)
+	for i := range out {
+		out[i].Consumers = nil
+	}
 	return out
 }
