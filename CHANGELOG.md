@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.29.0](https://github.com/orchard-suite/tally/compare/v1.28.2...v1.29.0) (2026-12-31)
+
+### Features
+
+* **tally:** start both pages with their data ([ea3d0cf](https://github.com/orchard-suite/tally/commit/ea3d0cf058f4597217ef6b6acd5f78b1047f0abb))
+
 ## [1.28.2](https://github.com/orchard-suite/tally/compare/v1.28.1...v1.28.2) (2026-12-31)
 
 ### Bug Fixes
