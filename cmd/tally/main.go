@@ -339,13 +339,13 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 	var devices http.Handler
 	if ag != nil {
-		if devices, err = tender.FromEnv(ag.Store(), log); err != nil {
+		if devices, err = tender.FromEnv(ag.Store(), ag.Owner, log); err != nil {
 			return err
 		}
 	} else if os.Getenv("DEVICE_CA_FILE") != "" {
 		return errors.New("DEVICE_CA_FILE: devices report agent work, which needs AGENTS_DB")
 	}
-	srv, err := server.New(server.Config{Role: os.Getenv("REQUIRED_ROLE"), Prometheus: prom, Version: version, Agents: ag, Devices: devices, DetailRole: os.Getenv("DETAIL_ROLE"), AdminRole: os.Getenv("ADMIN_ROLE"), Zone: zone, Ledger: ledgerAnswers, Explain: explainer, CostTokens: costTokens, GatewayTokens: gatewayTokens, RunTokens: runTokens}, sources, inst, relay, log)
+	srv, err := server.New(server.Config{AddressHeader: os.Getenv("CLIENT_ADDRESS_HEADER"), Role: os.Getenv("REQUIRED_ROLE"), Prometheus: prom, Version: version, Agents: ag, Devices: devices, DetailRole: os.Getenv("DETAIL_ROLE"), AdminRole: os.Getenv("ADMIN_ROLE"), Zone: zone, Ledger: ledgerAnswers, Explain: explainer, CostTokens: costTokens, GatewayTokens: gatewayTokens, RunTokens: runTokens}, sources, inst, relay, log)
 	if err != nil {
 		return err
 	}
@@ -354,8 +354,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 		name, addr string
 		handler    http.Handler
 	}{
-		{"session", env("SESSION_ADDR", ":8080"), srv.Session()},
-		{"api", env("API_ADDR", ":8081"), srv.API()},
+		{"session", env("SESSION_ADDR", ":8080"), telemetry.Handler(srv.Session(), "session")},
+		{"api", env("API_ADDR", ":8081"), telemetry.Handler(srv.API(), "api")},
 	}
 	errs := make(chan error, len(listeners))
 	servers := make([]*http.Server, 0, len(listeners))

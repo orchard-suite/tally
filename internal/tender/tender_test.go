@@ -20,7 +20,17 @@ import (
 	"github.com/orchard-suite/tally/usage"
 )
 
-func TestADeviceKeepsItsHostsHistoryAndTheAnswerNamesThePartTaken(t *testing.T) {
+// site is a Tally behind its device door, and how a device calls it and
+// posts a report. owners is who the estate says each machine belongs to.
+type site struct {
+	store *agents.Store
+	ca    *devicetest.Authority
+	call  func(dev devicetest.Issued, method string, body []byte) (int, []byte)
+	post  func(dev devicetest.Issued, rep reader.Report)
+}
+
+func open(t *testing.T, owners map[string]string) site {
+	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	store, err := agents.OpenStore(filepath.Join(t.TempDir(), "agents.db"))
 	if err != nil {
@@ -35,7 +45,7 @@ func TestADeviceKeepsItsHostsHistoryAndTheAnswerNamesThePartTaken(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	h = door.Wrap(Handler(Options{Store: store, Every: time.Hour, Log: log}))
+	h = door.Wrap(Handler(Options{Store: store, Every: time.Hour, Log: log, Owner: func(m string) string { return owners[m] }}))
 
 	call := func(dev devicetest.Issued, method string, body []byte) (int, []byte) {
 		t.Helper()
@@ -59,10 +69,16 @@ func TestADeviceKeepsItsHostsHistoryAndTheAnswerNamesThePartTaken(t *testing.T) 
 			t.Fatalf("post: %d %s", status, b)
 		}
 	}
+	return site{store, ca, call, post}
+}
+
+func TestADeviceKeepsItsHostsHistoryAndTheAnswerNamesThePartTaken(t *testing.T) {
+	at := open(t, map[string]string{"demo-mac": "User@example.com"})
+	store, ca, call, post := at.store, at.ca, at.call, at.post
 	minute := time.Date(2026, 12, 1, 15, 4, 0, 0, time.UTC)
 	batch := usage.Batch{Buckets: []usage.Bucket{{Conversation: "claude:one", Model: "claude-opus-5-5", Minute: minute, Tokens: usage.Tokens{Requests: 1, Output: 10}}}}
 
-	// A machine that posted with a token as demo-mac keeps that name, though it says its host in capitals, as Windows does.
+	// The person the estate names for a machine that posted with a token as demo-mac keeps that name, though it says its host in capitals, as Windows does.
 	if err := store.Apply(context.Background(), "demo-mac", batch, minute); err != nil {
 		t.Fatal(err)
 	}
@@ -98,5 +114,49 @@ func TestADeviceKeepsItsHostsHistoryAndTheAnswerNamesThePartTaken(t *testing.T) 
 	}
 	if people["demo-mac"] != "user@example.com" || people["demo-mac-device-b"] != "other@example.com" {
 		t.Fatalf("each machine's person is its certificate's: %v", people)
+	}
+}
+
+func TestADeviceNeverWritesUnderAnotherPersonsWork(t *testing.T) {
+	ctx := context.Background()
+	at := open(t, map[string]string{"owned-mac": "owner@example.com"})
+	minute := time.Date(2026, 12, 1, 15, 4, 0, 0, time.UTC)
+	batch := func(output int64) usage.Batch {
+		return usage.Batch{Buckets: []usage.Bucket{{Conversation: "claude:one", Model: "claude-opus-5-5", Minute: minute, Tokens: usage.Tokens{Requests: 1, Output: output}}}}
+	}
+	for _, m := range []string{"owned-mac", "unnamed-mac"} {
+		if err := at.store.Apply(ctx, m, batch(10), minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := func(id, person, host, part string) {
+		t.Helper()
+		at.post(at.ca.Issue(t, devicetest.Leaf{CN: id, Email: person}), reader.Report{Host: host, Part: part, Batch: batch(99)})
+	}
+	// Two machines somebody else's token posted for, then a computer that is
+	// handed on, and back.
+	report("device-aaaa", "other@example.com", "Owned-Mac", "p1")
+	report("device-bbbb", "other@example.com", "unnamed-mac", "p1")
+	report("device-cccc", "first@example.com", "shared-mac", "p1")
+	report("device-cccc", "second@example.com", "shared-mac", "q1")
+	report("device-cccc", "First@example.com", "shared-mac", "p2")
+
+	people, err := at.store.People(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for machine, person := range map[string]string{"owned-mac": "", "unnamed-mac": "", "shared-mac": "first@example.com", "shared-mac-device-c": "second@example.com"} {
+		if people[machine] != person {
+			t.Errorf("%s is %q's, want %q", machine, people[machine], person)
+		}
+	}
+	rows, err := at.store.Rows(ctx, minute, minute.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if (r.Machine == "owned-mac" || r.Machine == "unnamed-mac") && r.Output != 10 {
+			t.Errorf("%s was written over: %d", r.Machine, r.Output)
+		}
 	}
 }

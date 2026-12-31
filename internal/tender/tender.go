@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/orchard-suite/platformkit/v3/device"
@@ -38,6 +39,9 @@ type Options struct {
 	Store *agents.Store
 	// Every is how often a device that is caught up is asked to report.
 	Every time.Duration
+	// Owner is who the estate says a machine belongs to, or empty. That
+	// person's device takes over what the machine posted with a token.
+	Owner func(machine string) string
 	// Seen is told each report's outcome.
 	Seen func(ctx context.Context, outcome string)
 	Log  *slog.Logger
@@ -53,6 +57,9 @@ func Handler(o Options) http.Handler {
 	}
 	if o.Seen == nil {
 		o.Seen = func(context.Context, string) {}
+	}
+	if o.Owner == nil {
+		o.Owner = func(string) string { return "" }
 	}
 	if o.Every <= 0 {
 		o.Every = 15 * time.Minute
@@ -83,7 +90,7 @@ type answer struct {
 }
 
 func ask(w http.ResponseWriter, r *http.Request, dev device.Device, o Options) {
-	d, _, err := o.Store.Device(r.Context(), dev.ID)
+	d, _, err := o.Store.Device(r.Context(), dev.ID, dev.Person)
 	if err != nil {
 		o.Log.ErrorContext(r.Context(), "device not read", "component", "tender", "device", dev.ID, "error", err.Error())
 		http.Error(w, "not read", http.StatusInternalServerError)
@@ -143,13 +150,17 @@ func take(w http.ResponseWriter, r *http.Request, dev device.Device, o Options) 
 		}
 	}
 	now := o.Now()
-	d, known, err := o.Store.Device(ctx, dev.ID)
+	d, known, err := o.Store.Device(ctx, dev.ID, dev.Person)
 	if err == nil && !known {
 		host := rep.Host
 		if host == "" {
 			host = dev.Name
 		}
-		d, err = o.Store.Enlist(ctx, dev.ID, host, dev.Person, now)
+		d, err = o.Store.Enlist(ctx, dev.ID, host, dev.Person, o.Owner(strings.ToLower(host)), now)
+		if err == nil && d.Machine != strings.ToLower(host) {
+			o.Log.WarnContext(ctx, "device.name_held", "component", "tender", "device", dev.ID, "host", host, "machine", d.Machine,
+				"note", "work is already kept under this host name; name its person in MACHINE_OWNERS before their device first reports to join the two")
+		}
 	}
 	if err == nil && rep.Part != "" {
 		err = o.Store.Apply(ctx, d.Machine, rep.Batch, now)

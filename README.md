@@ -382,9 +382,15 @@ machine and its person.
   twice is stored once.
 - **A minute while behind.** A device with parts waiting is asked again in
   a minute; a caught-up one every `TENDER_EVERY_MINUTES`.
-- **The machine's name.** A device is kept under the host name it reports, in lower case,
-  the first time, unless another device holds it, so a machine that posted
-  with a token keeps its history. Its person is its certificate's.
+- **The machine's name.** A device is kept under the host name it reports,
+  in lower case, the first time, unless other work is already under that
+  name: then it is the host and the start of the device's id. A machine that
+  posted with a token keeps its history when `MACHINE_OWNERS` names its
+  person as the certificate does, before the device first reports. From then
+  on its token writes nothing.
+- **The machine's person.** Its person is its certificate's. A computer
+  handed to somebody else is a machine of its own from then on, and what the
+  first person did stays theirs.
 - **The reader's settings** in Tender's `tender.yaml`: `route` or `except`
   (an AI gateway's host, as `SHIP_ROUTE` and `SHIP_EXCEPT`), and
   `claude_url`, where Claude Code sends its requests when its settings do
@@ -809,12 +815,22 @@ page's telemetry goes through `POST /api/telemetry` as the Faro app
 `tally.build_info`, and the process metrics come from platformkit
 (`github.com/orchard-suite/platformkit`).
 
+### Who gets in
+
+Every route on both ports is shut to whoever does not say who they are,
+before the route runs, but the short lists of public doors in `Session` and
+`API`, each with its reason. A change another site sends is refused, and only
+the board's own pages may frame it. Whoever keeps trying tokens nobody was
+given, or doors nobody opens, is logged and counted in
+`tally.abuse.suspected`; `tally.auth` counts who was let in and who was not.
+
 ## Settings
 
 | Variable | Default | What |
 | --- | --- | --- |
 | `PROMETHEUS_URL` | off | The Prometheus the `kubernetes`, `machines`, and `power` collectors and the board's trend read. An Azure Monitor workspace's query endpoint (`https://<name>.<region>.prometheus.monitor.azure.com`) is read as the Azure identity, which needs Monitoring Data Reader on the workspace |
 | `SESSION_ADDR`, `API_ADDR` | `:8080`, `:8081` | The board; and the health check and the shippers' posts |
+| `CLIENT_ADDRESS_HEADER` | off | The header the proxy in front writes a caller's address to, such as `Cf-Connecting-Ip`, so each caller is counted apart. Name it only where the proxy replaces what a caller sent |
 | `REQUIRED_ROLE` | empty | The bare front-door role a person needs (`Viewer` for the app role `tally.Viewer`); empty admits anyone the door signed in. A role with the app's part still on it stops tally at startup |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME` | off, `tally` | Spans and metrics |
 | `FARO_URL`, `FARO_API_KEY` | off | Where browser telemetry is relayed; without them batches are accepted and dropped |
@@ -854,7 +870,7 @@ page's telemetry goes through `POST /api/telemetry` as the Faro app
 | `DEVICE_ID_FROM`, `DEVICE_PERSON_FROM` | `cn`, `email,upn` | Where the device certificate names the device and its person (platformkit's `device` package) |
 | `TENDER_EVERY_MINUTES` | `15` | How often a caught-up device reports through Tender |
 | `VIEW_TOKENS` | empty | `machine+machine=<sha256 hex of its token>,...`: who may read the views, and which machines each sees |
-| `DETAIL_ROLE` | empty | The bare front-door role a person needs to see agent spend by user. Empty shows it to everyone the board admits. This role alone also opens the board |
+| `DETAIL_ROLE` | empty | The bare front-door role a person needs to see agent spend by user, and who used a pool. Empty shows it to everyone the board admits. This role alone also opens the board |
 | `ADMIN_ROLE` | empty | The bare front-door role a person needs to see the work itself: each work and conversation, with titles, projects, timelines, and child agents. An admin sees spend by user too. Empty shows it to everyone who sees spend by user. This role alone also opens the board |
 | `AGENTS_BILLING` | `subscription` | How agent work is paid for. `subscription`: a plan pays, and its cost at API prices is what it would have cost. `api`: it is billed by the token, so the last 30 days of it join the `ai` category as spend, with this month and last month beside it |
 | `MACHINE_OWNERS` | empty | `machine=owner,...`: who each machine belongs to, as the board's By user names them |
