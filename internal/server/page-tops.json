@@ -1,0 +1,32 @@
+{
+  "pages": [
+    {
+      "path": "/#estate",
+      "view": "estate",
+      "for": "what the estate costs",
+      "at": ".split",
+      "wide": {
+        "above": 1,
+        "starts": "ai plans"
+      },
+      "phone": {
+        "above": 1,
+        "starts": "ai plans"
+      }
+    },
+    {
+      "path": "/#agents",
+      "view": "agents",
+      "for": "the agents' work",
+      "at": "#quarter",
+      "wide": {
+        "above": 1,
+        "starts": "the last weeks square day"
+      },
+      "phone": {
+        "above": 1,
+        "starts": "the last weeks square day"
+      }
+    }
+  ]
+}
