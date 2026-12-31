@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.28.2](https://github.com/orchard-suite/tally/compare/v1.28.1...v1.28.2) (2026-12-31)
+
+### Bug Fixes
+
+* **tally:** count a page's lines in one font ([e99344c](https://github.com/orchard-suite/tally/commit/e99344c517174498e17e36d25aef8e3fb98c2567))
+
 ## [1.28.1](https://github.com/orchard-suite/tally/compare/v1.28.0...v1.28.1) (2026-12-30)
 
 ### Bug Fixes
