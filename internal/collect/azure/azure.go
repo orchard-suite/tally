@@ -271,6 +271,7 @@ type Collector struct {
 	log      *slog.Logger
 	inst     *collect.Instruments
 	latest   atomic.Pointer[Snapshot]
+	arm      string
 }
 
 // FromEnv builds the collector with AZURE_COST=on and the identity's
@@ -288,7 +289,7 @@ func FromEnv(log *slog.Logger, inst *collect.Instruments) (*Collector, error) {
 		identity: id,
 		interval: collect.Interval(os.Getenv("AZURE_INTERVAL"), 6*time.Hour),
 		http:     &http.Client{Timeout: 120 * time.Second},
-		log:      log, inst: inst,
+		log:      log, inst: inst, arm: ARM,
 	}
 	for _, s := range strings.Split(os.Getenv("AZURE_SUBSCRIPTIONS"), ",") {
 		if s = strings.TrimSpace(s); s != "" {
@@ -392,36 +393,76 @@ func (c *Collector) round(ctx context.Context) error {
 }
 
 // query asks Cost Management, waiting out its rate limit. The budget is
-// tight (a few calls a minute per subscription) and a pod that restarts
-// twice spends it, so a 429 is counted as refused and tried again after
-// the pause Azure asks for, up to three times, before the round fails.
+// tight (a few calls a minute per subscription, and quotas other callers
+// share), so a 429 is counted as refused and asked again after the pause
+// Azure names. The round fails when Azure has refused maxRefusals times, or
+// names a pause longer than maxWait: the collector's own retry is the better
+// wait then.
 func (c *Collector) query(ctx context.Context, token, subscription string, m Month) ([]byte, error) {
-	for attempt := 0; ; attempt++ {
+	for refusals := 1; ; refusals++ {
 		raw, wait, err := c.queryOnce(ctx, token, subscription, m)
-		if wait == 0 || attempt == 2 {
+		if wait == 0 {
 			return raw, err
 		}
-		c.log.WarnContext(ctx, "cost management rate limited; waiting", "wait", wait.String(), "attempt", attempt+1)
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(wait):
+		if refusals == maxRefusals || wait > maxWait {
+			return nil, fmt.Errorf("%w (asked to wait %s, refusal %d)", err, wait, refusals)
+		}
+		c.log.WarnContext(ctx, "cost management rate limited; waiting", "wait", wait.String(), "attempt", refusals)
+		if err := sleep(ctx, wait); err != nil {
+			return nil, err
 		}
 	}
 }
 
-// RetryAfter reads a 429's Retry-After header in seconds; absent or odd,
-// a minute.
+const (
+	maxRefusals = 5
+	maxWait     = 10 * time.Minute
+)
+
+// RetryAfter is how long a 429 asks to wait, in the seconds its headers
+// name. Cost Management keeps several quotas (entity, tenant, client type,
+// query units) and names each spent one's pause in a header of its own,
+// x-ms-ratelimit-microsoft.costmanagement-<quota>-retry-after, with no plain
+// Retry-After. The longest pause is the one that clears them all. With none
+// named, a minute.
 func RetryAfter(h http.Header) time.Duration {
-	if v, err := strconv.Atoi(strings.TrimSpace(h.Get("Retry-After"))); err == nil && v > 0 && v <= 300 {
-		return time.Duration(v) * time.Second
+	var longest time.Duration
+	for name, values := range h {
+		if !strings.HasSuffix(strings.ToLower(name), "retry-after") {
+			continue
+		}
+		for _, v := range values {
+			if s, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+				longest = max(longest, time.Duration(s)*time.Second)
+			}
+		}
 	}
-	return time.Minute
+	if longest <= 0 {
+		return time.Minute
+	}
+	return longest
+}
+
+// spent names the quotas a 429 says are used up, for the log and the error:
+// each header that counts what remains and has reached 0.
+func spent(h http.Header) string {
+	var out []string
+	for name, values := range h {
+		quota, ok := strings.CutPrefix(strings.ToLower(name), "x-ms-ratelimit-remaining-microsoft.costmanagement-")
+		if ok && strings.HasSuffix(strings.Join(values, ","), ":0") {
+			out = append(out, strings.TrimSuffix(quota, "-requests"))
+		}
+	}
+	if len(out) == 0 {
+		return "unnamed"
+	}
+	sort.Strings(out)
+	return strings.Join(out, ", ")
 }
 
 // queryOnce asks once. A 429 comes back with how long to wait.
 func (c *Collector) queryOnce(ctx context.Context, token, subscription string, m Month) ([]byte, time.Duration, error) {
-	endpoint := ARM + "/subscriptions/" + subscription + "/providers/Microsoft.CostManagement/query?api-version=2023-11-01"
+	endpoint := c.arm + "/subscriptions/" + subscription + "/providers/Microsoft.CostManagement/query?api-version=2023-11-01"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(Query(m)))
 	if err != nil {
 		return nil, 0, err
@@ -441,7 +482,7 @@ func (c *Collector) queryOnce(ctx context.Context, token, subscription string, m
 	switch {
 	case res.StatusCode == http.StatusTooManyRequests:
 		c.inst.Upstream(ctx, "azure-cost-management", collect.Refused)
-		return nil, RetryAfter(res.Header), fmt.Errorf("cost management refused: %s", res.Status)
+		return nil, RetryAfter(res.Header), fmt.Errorf("cost management refused: %s, quota spent: %s", res.Status, spent(res.Header))
 	case res.StatusCode != http.StatusOK:
 		c.inst.Upstream(ctx, "azure-cost-management", collect.Failed)
 		return nil, 0, fmt.Errorf("cost management: %s: %s", res.Status, firstLine(raw))

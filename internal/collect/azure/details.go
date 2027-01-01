@@ -124,8 +124,8 @@ func (d *Details) report(ctx context.Context, token, scope, metric string, from,
 		if err != nil {
 			return nil, err
 		}
-		if res.StatusCode == http.StatusTooManyRequests && attempt < 3 {
-			if err := sleep(ctx, RetryAfter(res.Header)); err != nil {
+		if wait := RetryAfter(res.Header); res.StatusCode == http.StatusTooManyRequests && attempt < 3 && wait <= maxWait {
+			if err := sleep(ctx, wait); err != nil {
 				return nil, err
 			}
 			continue
