@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.30.3](https://github.com/orchard-suite/tally/compare/v1.30.2...v1.30.3) (2027-01-01)
+
+### Bug Fixes
+
+* **tally:** wait as long as azure asks on a 429 ([99c6bea](https://github.com/orchard-suite/tally/commit/99c6bead6d6b0706dd624d4ee3f5146127a1d161))
+
 ## [1.30.2](https://github.com/orchard-suite/tally/compare/v1.30.1...v1.30.2) (2026-12-31)
 
 ### Bug Fixes
