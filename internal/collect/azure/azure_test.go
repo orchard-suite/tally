@@ -2,10 +2,14 @@ package azure
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
+
+	"github.com/orchard-suite/tally/internal/collect"
 )
 
 func TestShapeReadsRowsByColumnName(t *testing.T) {
@@ -80,5 +84,48 @@ func TestRetryAfterReadsTheHeaderOrWaitsAMinute(t *testing.T) {
 	h.Set("Retry-After", "Wed, 21 Oct 2026 07:28:00 GMT")
 	if RetryAfter(h) != time.Minute {
 		t.Error("a date falls back to a minute")
+	}
+}
+
+func TestRetryAfterTakesTheLongestPauseCostManagementNames(t *testing.T) {
+	h := http.Header{}
+	h.Set("x-ms-ratelimit-microsoft.costmanagement-entity-retry-after", "20")
+	h.Set("x-ms-ratelimit-microsoft.costmanagement-tenant-retry-after", "400")
+	h.Set("x-ms-ratelimit-remaining-microsoft.costmanagement-tenant-requests", "DefaultQuota:0")
+	h.Set("x-ms-ratelimit-remaining-microsoft.costmanagement-entity-requests", "DefaultQuota:10")
+	if got := RetryAfter(h); got != 400*time.Second {
+		t.Errorf("wait = %s, want the longest pause named", got)
+	}
+	if got := spent(h); got != "tenant" {
+		t.Errorf("spent = %q, want only the quota at 0", got)
+	}
+}
+
+func TestQueryWaitsThePauseAzureNamesAndAsksAgain(t *testing.T) {
+	asked, pause := 0, "1"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if asked++; asked == 1 {
+			w.Header().Set("x-ms-ratelimit-microsoft.costmanagement-entity-retry-after", pause)
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	inst, err := collect.NewInstruments()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Collector{http: srv.Client(), log: slog.New(slog.DiscardHandler), inst: inst, arm: srv.URL}
+	started := time.Now()
+	if _, err := c.query(t.Context(), "token", "aaa", Month{}); err != nil || asked != 2 {
+		t.Fatalf("asked %d times, %v; want an answer on the second", asked, err)
+	}
+	if took := time.Since(started); took < time.Second || took > 10*time.Second {
+		t.Errorf("waited %s, want the second Azure named", took)
+	}
+	asked, pause = 0, "3600"
+	if _, err := c.query(t.Context(), "token", "aaa", Month{}); err == nil || asked != 1 {
+		t.Errorf("asked %d times, %v; a pause past maxWait ends the round", asked, err)
 	}
 }
